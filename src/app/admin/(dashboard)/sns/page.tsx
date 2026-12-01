@@ -4,9 +4,11 @@ import type { Prisma } from "@/generated/prisma/client";
 import { contentPath } from "@/lib/slug";
 import { jstDateKey } from "@/lib/viewAnalytics";
 import { addDaysToDateKey } from "@/lib/sns/schedule";
-import { getSnsSettings, getSnsStats } from "@/lib/sns/store";
+import { isUsedHistory } from "@/lib/sns/rotation";
+import { getRotationUsage, getSnsSettings, getSnsStats } from "@/lib/sns/store";
 import { GeneratePanel } from "./GeneratePanel";
 import { PostList, type SnsPostRow } from "./PostList";
+import { RotationOverview } from "./RotationOverview";
 import { SchedulePanel } from "./SchedulePanel";
 
 // 紹介文の作成(Server Action)はAIを何度も呼ぶため、時間がかかる。このページから呼ぶServer Actionの実行時間の上限を引き上げる。
@@ -39,15 +41,24 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
     ...FILTERS[filter].where,
     ...(q ? { article: { title: { contains: q, mode: "insensitive" } } } : {}),
   };
-  // 割り当て済みは日付順、それ以外は新しい記事から
+  // 割り当て済みは日付順、承認待ちは投稿日の決まっているものを日付順に先に、それ以外は新しい記事から
+  const byArticle: Prisma.SnsPostOrderByWithRelationInput[] = [
+    { article: { publishedAt: "desc" } },
+    { articleId: "asc" },
+    { variant: "asc" },
+    { cycle: "asc" },
+  ];
   const orderBy: Prisma.SnsPostOrderByWithRelationInput[] =
     filter === "scheduled"
       ? [{ scheduledDate: "asc" }, { scheduledTime: "asc" }, { slot: "asc" }]
-      : [{ article: { publishedAt: "desc" } }, { articleId: "asc" }, { variant: "asc" }];
+      : filter === "draft"
+        ? [{ scheduledDate: { sort: "asc", nulls: "last" } }, { scheduledTime: "asc" }, ...byArticle]
+        : byArticle;
 
-  const [stats, settings, total, rows] = await Promise.all([
+  const [stats, settings, usage, total, rows] = await Promise.all([
     getSnsStats(),
     getSnsSettings(),
+    getRotationUsage(),
     prisma.snsPost.count({ where }),
     prisma.snsPost.findMany({
       where,
@@ -64,6 +75,9 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
         slot: true,
         scheduledTime: true,
         replyTime: true,
+        cycle: true,
+        needsRephrase: true,
+        articleId: true,
         updatedAt: true,
         article: { select: { title: true, slug: true, status: true } },
       },
@@ -71,6 +85,8 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
   ]);
 
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+  const today = jstDateKey(new Date());
+  const usageByArticle = new Map(usage.map((u) => [u.articleId, u]));
   const posts: SnsPostRow[] = rows.map((row) => ({
     id: row.id,
     title: row.article.title,
@@ -84,11 +100,14 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
     slot: row.slot,
     scheduledTime: row.scheduledTime,
     replyTime: row.replyTime,
+    cycle: row.cycle,
+    needsRephrase: row.needsRephrase,
+    isHistory: isUsedHistory(row, today),
+    usage: usageByArticle.get(row.articleId) ?? null,
     updatedKey: row.updatedAt.toISOString(),
   }));
 
   const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
-  const today = jstDateKey(new Date());
   const href = (next: { filter?: FilterKey; page?: number }) => {
     const search = new URLSearchParams();
     search.set("filter", next.filter ?? filter);
@@ -124,12 +143,15 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
         <GeneratePanel publishedArticles={stats.publishedArticles} articlesWithPosts={stats.articlesWithPosts} />
         <SchedulePanel
           approvedUnscheduled={stats.approvedUnscheduled}
+          pendingRephrase={stats.pendingRephrase}
+          awaitingApproval={stats.scheduledAwaitingApproval}
           today={today}
           defaultTo={addDaysToDateKey(today, 30)}
           frames={settings.frames}
           replyDelayMin={settings.replyDelayMin}
           replyDelayMax={settings.replyDelayMax}
         />
+        <RotationOverview usage={usage} />
       </div>
 
       <h2 className="mt-8 text-sm font-bold">投稿の一覧</h2>

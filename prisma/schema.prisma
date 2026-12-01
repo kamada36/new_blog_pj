@@ -185,13 +185,17 @@ model SnsPost {
   scheduledTime String?
   /// 返信(ツリー)の時刻(HH:mm)。メインの数分後(同じ日の範囲内)
   replyTime    String?
+  /// 同じ切り口の何回目の投稿か。使い切った切り口をもう一度使うときは、元の投稿を残して、回を1つ増やした投稿を作る
+  cycle        Int      @default(1)
+  /// もう一度使うために作った写しで、言い回しをまだ変えていない(変えるまで承認できない)
+  needsRephrase Boolean @default(false)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   article   Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
   articleId String
 
-  @@unique([articleId, variant])
+  @@unique([articleId, variant, cycle])
   @@index([status, scheduledDate])
 }
 

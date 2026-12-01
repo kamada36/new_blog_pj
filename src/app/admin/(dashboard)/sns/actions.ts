@@ -13,17 +13,25 @@ import {
   parseTimeFrames,
   type SnsStatus,
 } from "@/lib/sns/format";
+import { isUsedHistory } from "@/lib/sns/rotation";
 import {
+  changePostStatus,
   clearUpcomingSchedule,
+  deleteUnusedCopies,
   generateNextBatch,
   getSnsSettings,
   pickReplyTime,
   pickTimesForPost,
   regeneratePost,
+  rephraseNextBatch,
   saveSnsSettings,
   scheduleApprovedPosts,
+  type RephraseBatchResult,
+  type ScheduleResult,
   type SnsBatchResult,
+  type StatusChangeResult,
 } from "@/lib/sns/store";
+import { jstDateKey } from "@/lib/viewAnalytics";
 
 type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -47,18 +55,14 @@ const statusInputSchema = z.object({
   status: z.string(),
 });
 
-/** 承認・スキップ・承認待ちへの戻しをまとめて行う。承認済み以外にしたものは、日付・枠の割り当ても外す。 */
-export async function setSnsStatusAction(input: { ids: string[]; status: SnsStatus }): Promise<ActionResult<{ count: number }>> {
+/** 承認・スキップ・承認待ちへの戻しをまとめて行う。承認済み以外にしたものは、日付・枠の割り当ても外す。使用履歴は変えない。 */
+export async function setSnsStatusAction(input: { ids: string[]; status: SnsStatus }): Promise<ActionResult<StatusChangeResult>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   const parsed = statusInputSchema.safeParse(input);
   if (!parsed.success || !isSnsStatus(parsed.data.status)) return { ok: false, error: "入力内容が正しくありません。" };
 
   const { ids, status } = parsed.data;
-  const result = await prisma.snsPost.updateMany({
-    where: { id: { in: ids } },
-    data: status === "approved" ? { status } : { status, scheduledDate: null, slot: null, scheduledTime: null, replyTime: null },
-  });
-  return { ok: true, count: result.count };
+  return { ok: true, ...(await changePostStatus(ids, status)) };
 }
 
 const updateSchema = z.object({
@@ -91,6 +95,19 @@ export async function updateSnsPostAction(input: z.input<typeof updateSchema>): 
 
   let scheduledTime = parsed.data.scheduledTime || null;
   let replyTime = parsed.data.replyTime || null;
+  const current = await prisma.snsPost.findUnique({
+    where: { id },
+    select: { status: true, mainText: true, replyBody: true, scheduledDate: true, slot: true, scheduledTime: true, replyTime: true },
+  });
+  if (!current) return { ok: false, error: "投稿が見つかりませんでした。" };
+  if (
+    isUsedHistory(current, jstDateKey(new Date())) &&
+    (scheduledDate !== current.scheduledDate || slot !== current.slot || scheduledTime !== current.scheduledTime || replyTime !== current.replyTime)
+  ) {
+    return { ok: false, error: "使用済みの投稿は、履歴として残すため、日付・時間枠・時刻を変更できません。" };
+  }
+  // 手で文面を変えたら、言い回しの変更は済んだものとする
+  const rewritten = mainText !== current.mainText || replyBody !== current.replyBody;
   if ((scheduledTime && !isTimeKey(scheduledTime)) || (replyTime && !isTimeKey(replyTime))) {
     return { ok: false, error: "時刻は HH:mm の形(例: 07:45)で入力してください。" };
   }
@@ -113,10 +130,14 @@ export async function updateSnsPostAction(input: z.input<typeof updateSchema>): 
   }
 
   try {
-    await prisma.snsPost.update({ where: { id }, data: { mainText, replyBody, scheduledDate, slot, scheduledTime, replyTime } });
+    await prisma.snsPost.update({
+      where: { id },
+      data: { mainText, replyBody, scheduledDate, slot, scheduledTime, replyTime, ...(rewritten ? { needsRephrase: false } : {}) },
+    });
   } catch {
     return { ok: false, error: "投稿が見つかりませんでした。" };
   }
+  await deleteUnusedCopies();
   return { ok: true };
 }
 
@@ -157,13 +178,24 @@ const scheduleSchema = z.object({
   days: z.number().int().min(1).max(90),
 });
 
-/** 承認済みで日付の未定の投稿に、明日以降の日付と時間枠を割り当てる。 */
-export async function scheduleSnsAction(input: z.input<typeof scheduleSchema>): Promise<ActionResult<{ scheduled: number; unscheduled: number }>> {
+/** 明日以降の空いている枠に、順番制で投稿を割り当てる。 */
+export async function scheduleSnsAction(input: z.input<typeof scheduleSchema>): Promise<ActionResult<ScheduleResult>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   const parsed = scheduleSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "入力内容が正しくありません。" };
   const result = await scheduleApprovedPosts(parsed.data);
   return { ok: true, ...result };
+}
+
+/** もう一度使う投稿の言い回しを、数件ぶん変える。画面側が、残りが無くなるまで繰り返し呼ぶ。 */
+export async function rephraseSnsBatchAction(input: { excludeIds: string[] }): Promise<ActionResult<RephraseBatchResult>> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  try {
+    return { ok: true, ...(await rephraseNextBatch(input.excludeIds.slice(0, 2000))) };
+  } catch (error) {
+    console.error("[sns] 言い回しの変更に失敗しました:", error);
+    return { ok: false, error: describeAiError(error) };
+  }
 }
 
 /** 明日以降の割り当てをすべて解除する(承認は残る)。 */

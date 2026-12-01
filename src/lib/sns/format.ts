@@ -52,6 +52,28 @@ export function normalizePostText(text: string): string {
     .trim();
 }
 
+/** 比較用に、ハッシュタグ・絵文字・記号・空白を除いた文字の並び(2文字ずつ)にする。 */
+function bigrams(text: string): Map<string, number> {
+  const chars = [...text.replace(/[#＃][^\s#＃]+/g, "").replace(/[^\p{L}\p{N}]/gu, "")];
+  const result = new Map<string, number>();
+  for (let i = 0; i + 1 < chars.length; i++) {
+    const pair = chars[i] + chars[i + 1];
+    result.set(pair, (result.get(pair) ?? 0) + 1);
+  }
+  return result;
+}
+
+/** 2つの文面の本文が、どれくらい同じか(0〜1。1は同じ)。言い回しを変えた文面が、元とほぼ同じままでないかの確認に使う。 */
+export function textSimilarity(a: string, b: string): number {
+  const x = bigrams(a);
+  const y = bigrams(b);
+  const total = [...x.values(), ...y.values()].reduce((sum, n) => sum + n, 0);
+  if (total === 0) return a === b ? 1 : 0;
+  let shared = 0;
+  for (const [pair, count] of x) shared += Math.min(count, y.get(pair) ?? 0);
+  return (2 * shared) / total;
+}
+
 /** `yyyy-MM-dd` の形か(実在する日付か)を確認する。 */
 export function isDateKey(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
