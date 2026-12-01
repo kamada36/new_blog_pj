@@ -1,10 +1,11 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { jstDateKey } from "@/lib/viewAnalytics";
 import { contentPath } from "@/lib/slug";
 import { mapWithConcurrency } from "@/lib/ai/linkIndex";
 import { describeAiError } from "@/lib/ai/provider";
-import { generateSnsPosts, type SnsArticleSource } from "./generate";
+import { generateSnsPosts, rephraseSnsPost, type SnsArticleSource } from "./generate";
 import {
   DEFAULT_REPLY_DELAY,
   DEFAULT_TIME_FRAMES,
@@ -14,17 +15,19 @@ import {
   SNS_VARIANT_NUMBERS,
   stringifyTimeFrames,
   timeToMinutes,
+  type SnsStatus,
   type TimeFrame,
 } from "./format";
-import { addDaysToDateKey, assignSlots, pickTimes, type PickedTimes } from "./schedule";
+import { isUsedHistory, planRotation, summarizeRotation, type ArticleUsage, type RotationArticle, type WaitingArticle } from "./rotation";
+import { addDaysToDateKey, pickTimes, type PickedTimes } from "./schedule";
 
 /** 1回の呼び出し(Server Action)で文面を作る記事数。Netlifyの関数は60秒で打ち切られるため、画面側で繰り返し呼ぶ。 */
 export const SNS_BATCH_SIZE = 6;
 const AI_CONCURRENCY = 3;
-/** 公開からこの日数以内の記事は「新記事」として、投稿の割り当てで優先する */
+/** 公開からこの日数以内の記事は「新記事」として、まだ使っていない記事の中で先に使う */
 const NEW_ARTICLE_DAYS = 14;
-/** 同じ記事の投稿どうしを空ける日数 */
-const MIN_GAP_DAYS = 3;
+/** 1回の呼び出しで言い回しを変える投稿の数(Netlifyの60秒の制限に収める) */
+const REPHRASE_BATCH_SIZE = 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const SOURCE_SELECT = {
@@ -60,20 +63,35 @@ export interface SnsStats {
   draft: number;
   approvedUnscheduled: number;
   scheduledUpcoming: number;
+  /** 日付は決まっていて、承認を待っている投稿(言い回しを変えた版など) */
+  scheduledAwaitingApproval: number;
+  /** そのうち、言い回しの変更がまだの投稿 */
+  pendingRephrase: number;
   skipped: number;
 }
 
 export async function getSnsStats(): Promise<SnsStats> {
   const today = jstDateKey(new Date());
-  const [publishedArticles, articlesWithPosts, draft, approvedUnscheduled, scheduledUpcoming, skipped] = await Promise.all([
+  const [publishedArticles, articlesWithPosts, draft, approvedUnscheduled, scheduledUpcoming, scheduledAwaitingApproval, pendingRephrase, skipped] = await Promise.all([
     prisma.article.count({ where: { status: "published" } }),
     prisma.article.count({ where: { status: "published", snsPosts: { some: {} } } }),
     prisma.snsPost.count({ where: { status: "draft" } }),
     prisma.snsPost.count({ where: { status: "approved", scheduledDate: null } }),
     prisma.snsPost.count({ where: { status: "approved", scheduledDate: { gte: today } } }),
+    prisma.snsPost.count({ where: { status: "draft", scheduledDate: { gte: today } } }),
+    prisma.snsPost.count({ where: pendingRephraseWhere(today) }),
     prisma.snsPost.count({ where: { status: "skipped" } }),
   ]);
-  return { publishedArticles, articlesWithPosts, draft, approvedUnscheduled, scheduledUpcoming, skipped };
+  return {
+    publishedArticles,
+    articlesWithPosts,
+    draft,
+    approvedUnscheduled,
+    scheduledUpcoming,
+    scheduledAwaitingApproval,
+    pendingRephrase,
+    skipped,
+  };
 }
 
 export interface SnsBatchResult {
@@ -119,73 +137,230 @@ export async function generateNextBatch(excludeIds: string[]): Promise<SnsBatchR
 export async function regeneratePost(postId: string): Promise<void> {
   const post = await prisma.snsPost.findUnique({
     where: { id: postId },
-    select: { id: true, variant: true, article: { select: SOURCE_SELECT } },
+    select: { id: true, variant: true, status: true, scheduledDate: true, article: { select: SOURCE_SELECT } },
   });
   if (!post) throw new Error("投稿が見つかりませんでした。");
+  if (isUsedHistory(post, jstDateKey(new Date()))) throw new Error("使用済みの投稿は、履歴として残すため作り直せません。");
 
   const [generated] = await generateSnsPosts(toSource(post.article), [post.variant]);
   if (!generated) throw new Error("AIが投稿文を返しませんでした。");
   // 文面が変わるので、承認は取り消して確認し直してもらう(日付・枠はそのまま残す)
   await prisma.snsPost.update({
     where: { id: postId },
-    data: { mainText: generated.mainText, replyBody: generated.replyBody, status: "draft" },
+    data: { mainText: generated.mainText, replyBody: generated.replyBody, status: "draft", needsRephrase: false },
   });
 }
 
-/**
- * 承認済みで日付の未定の投稿に、明日以降の日付と時間枠を割り当てる。
- * 優先度: 新記事(公開から14日以内) → 切り口の番号が小さい順(全記事に1巡してから2巡目) → 閲覧数の多い順。
- */
-export async function scheduleApprovedPosts(options: {
-  postsPerDay: number;
-  days: number;
-}): Promise<{ scheduled: number; unscheduled: number }> {
-  const now = new Date();
-  const startDate = addDaysToDateKey(jstDateKey(now), 1);
-  const settings = await getSnsSettings();
+// ─── 順番制の割り当て ─────────────────────────────────────────────────────
 
-  const [pending, occupied] = await Promise.all([
-    prisma.snsPost.findMany({
-      where: { status: "approved", scheduledDate: null, article: { status: "published" } },
-      select: { id: true, articleId: true, variant: true, article: { select: { publishedAt: true, viewCount: true } } },
-    }),
-    prisma.snsPost.findMany({
-      where: { status: "approved", scheduledDate: { gte: startDate } },
-      select: { articleId: true, scheduledDate: true, slot: true },
-    }),
+const CLEARED_SCHEDULE = { scheduledDate: null, slot: null, scheduledTime: null, replyTime: null };
+
+function pendingRephraseWhere(today: string) {
+  return { needsRephrase: true, status: "draft", scheduledDate: { gte: today }, article: { status: "published" } };
+}
+
+/**
+ * 日付の無くなった「言い回しの変更前の写し」を削除する。中身は元の投稿と同じで、必要になれば割り当てで作り直せる。
+ * 残すと、承認を待つ文面があるとみなされて、順番が止まってしまう。スキップした写しは、その切り口を使わない印なので残す。
+ */
+export async function deleteUnusedCopies(): Promise<void> {
+  await prisma.snsPost.deleteMany({ where: { needsRephrase: true, scheduledDate: null, status: { not: "skipped" } } });
+}
+
+/** 承認されないまま投稿日を過ぎた割り当ては、投稿されていないので解除する(使用回数に数えない)。 */
+async function releaseExpiredReservations(today: string): Promise<void> {
+  await prisma.snsPost.updateMany({ where: { scheduledDate: { lt: today }, status: { not: "approved" } }, data: CLEARED_SCHEDULE });
+  await deleteUnusedCopies();
+}
+
+async function loadRotationArticles(now: Date): Promise<RotationArticle[]> {
+  const rows = await prisma.article.findMany({
+    where: { status: "published" },
+    select: {
+      id: true,
+      title: true,
+      publishedAt: true,
+      viewCount: true,
+      snsPosts: {
+        select: { id: true, variant: true, cycle: true, status: true, scheduledDate: true, slot: true, scheduledTime: true },
+      },
+    },
+  });
+  return rows.map((a) => ({
+    id: a.id,
+    title: a.title,
+    isNew: a.publishedAt !== null && now.getTime() - a.publishedAt.getTime() <= NEW_ARTICLE_DAYS * DAY_MS,
+    viewCount: a.viewCount,
+    posts: a.snsPosts,
+  }));
+}
+
+/** 公開中の記事の使用状況(次に使う順)。 */
+export async function getRotationUsage(): Promise<ArticleUsage[]> {
+  const now = new Date();
+  return summarizeRotation(await loadRotationArticles(now), jstDateKey(now));
+}
+
+export interface ScheduleResult {
+  scheduled: number;
+  /** そのうち、同じ文面をもう一度使う分(言い回しを変えて、承認が必要) */
+  reused: number;
+  emptySlots: number;
+  waiting: Pick<WaitingArticle, "title" | "reason">[];
+}
+
+/**
+ * 明日以降の空いている枠に、順番制(rotation.ts)で投稿を割り当て、時刻も決める。
+ * 使い切った文面をもう一度使う分は、写しの投稿を「承認待ち・言い回しの変更前」で作る(このあと rephraseNextBatch で言い回しを変える)。
+ */
+export async function scheduleApprovedPosts(options: { postsPerDay: number; days: number }): Promise<ScheduleResult> {
+  const now = new Date();
+  const today = jstDateKey(now);
+  const startDate = addDaysToDateKey(today, 1);
+  const settings = await getSnsSettings();
+  await releaseExpiredReservations(today);
+
+  const [articles, occupied] = await Promise.all([
+    loadRotationArticles(now),
+    prisma.snsPost.findMany({ where: { scheduledDate: { gte: startDate } }, select: { scheduledDate: true, slot: true } }),
   ]);
 
-  const isNew = (publishedAt: Date | null) =>
-    publishedAt !== null && now.getTime() - publishedAt.getTime() <= NEW_ARTICLE_DAYS * DAY_MS;
-  const candidates = pending
-    .map((p) => ({ ...p, group: isNew(p.article.publishedAt) ? 0 : 1 }))
-    .sort((a, b) => a.group - b.group || a.variant - b.variant || b.article.viewCount - a.article.viewCount);
-
-  const assignments = assignSlots({
-    candidates,
-    occupied: occupied.flatMap((o) =>
-      o.scheduledDate && o.slot ? [{ date: o.scheduledDate, slot: o.slot, articleId: o.articleId }] : []
-    ),
+  const plan = planRotation({
+    articles,
+    occupied: occupied.flatMap((o) => (o.scheduledDate && o.slot ? [{ date: o.scheduledDate, slot: o.slot }] : [])),
+    today,
     startDate,
     days: options.days,
     postsPerDay: options.postsPerDay,
     slotCount: settings.frames.length,
-    minGapDays: MIN_GAP_DAYS,
+  });
+
+  const assignments = plan.assignments.map((a) => ({ ...a, id: a.kind === "fresh" ? a.postId : randomUUID() }));
+  const reuses = assignments.flatMap((a) => (a.kind === "reuse" ? [a] : []));
+  const sources = await prisma.snsPost.findMany({
+    where: { id: { in: [...new Set(reuses.map((r) => r.sourcePostId))] } },
+    select: { id: true, mainText: true, replyBody: true },
+  });
+  const sourceById = new Map(sources.map((s) => [s.id, s]));
+  const copies = reuses.map((r) => {
+    const source = sourceById.get(r.sourcePostId);
+    if (!source) throw new Error("元の投稿が見つかりませんでした。画面を読み込み直して、もう一度割り当ててください。");
+    return {
+      id: r.id,
+      articleId: r.articleId,
+      variant: r.variant,
+      cycle: r.cycle,
+      mainText: source.mainText,
+      replyBody: source.replyBody,
+      status: "draft",
+      needsRephrase: true,
+    };
   });
 
   // 日付・枠と一緒に、メインと返信の時刻も決める(同じ日の他の投稿と、同じ分にならないようにする)
   const times = await pickTimesFor(assignments, settings);
   const timeById = new Map(times.map((t) => [t.id, t]));
-  await applyScheduleUpdates(
-    assignments.map((a) => ({
-      id: a.id,
-      date: a.date,
-      slot: a.slot,
-      time: timeById.get(a.id)?.time ?? null,
-      replyTime: timeById.get(a.id)?.replyTime ?? null,
-    }))
+  const updates = assignments.map((a) => ({
+    id: a.id,
+    date: a.date,
+    slot: a.slot,
+    time: timeById.get(a.id)?.time ?? null,
+    replyTime: timeById.get(a.id)?.replyTime ?? null,
+  }));
+  // 写しの作成と日付の割り当ては、まとめて反映する(日付の無い写しが残らないように)
+  await prisma.$transaction(
+    async (tx) => {
+      if (copies.length > 0) await tx.snsPost.createMany({ data: copies });
+      await applyScheduleUpdates(updates, tx);
+    },
+    { timeout: 20_000 }
   );
-  return { scheduled: assignments.length, unscheduled: pending.length - assignments.length };
+
+  return {
+    scheduled: assignments.length,
+    reused: copies.length,
+    emptySlots: plan.emptySlots,
+    waiting: plan.waiting.map(({ title, reason }) => ({ title, reason })),
+  };
+}
+
+export interface RephraseBatchResult {
+  rephrased: number;
+  failed: { postId: string; title: string; error: string }[];
+  /** 言い回しの変更がまだの投稿の数(今回失敗したものを除く) */
+  remaining: number;
+}
+
+/** もう一度使う投稿の言い回しを、投稿日の近い順に数件ぶん変える。変えた投稿は「承認待ち」のまま。 */
+export async function rephraseNextBatch(excludeIds: string[]): Promise<RephraseBatchResult> {
+  const today = jstDateKey(new Date());
+  const pending = await prisma.snsPost.findMany({
+    where: { ...pendingRephraseWhere(today), id: { notIn: excludeIds } },
+    orderBy: [{ scheduledDate: "asc" }, { slot: "asc" }],
+    select: { id: true, articleId: true, variant: true, cycle: true, mainText: true, replyBody: true, article: { select: { title: true } } },
+  });
+  // 同じ記事・切り口の分は、回の若いものから1件ずつ。前の回の文面ができてから次を作る(同じ言い回しにならないように)
+  const keyOf = (p: { articleId: string; variant: number }) => `${p.articleId}#${p.variant}`;
+  const firstCycle = new Map<string, number>();
+  for (const p of pending) firstCycle.set(keyOf(p), Math.min(p.cycle, firstCycle.get(keyOf(p)) ?? p.cycle));
+  const batch = pending.filter((p) => p.cycle === firstCycle.get(keyOf(p))).slice(0, REPHRASE_BATCH_SIZE);
+
+  const failed: RephraseBatchResult["failed"] = [];
+  let rephrased = 0;
+  await mapWithConcurrency(batch, AI_CONCURRENCY, async (post) => {
+    try {
+      const previous = await prisma.snsPost.findMany({
+        where: { articleId: post.articleId, variant: post.variant, cycle: { lt: post.cycle }, needsRephrase: false },
+        orderBy: { cycle: "desc" },
+        take: 3,
+        select: { mainText: true, replyBody: true },
+      });
+      const text = await rephraseSnsPost(previous[0] ?? post, previous);
+      // 生成中に手で編集された投稿は、上書きしない
+      const updated = await prisma.snsPost.updateMany({
+        where: { id: post.id, needsRephrase: true },
+        data: { mainText: text.mainText, replyBody: text.replyBody, needsRephrase: false },
+      });
+      rephrased += updated.count;
+    } catch (error) {
+      console.error(`[sns] 「${post.article.title}」の言い回しの変更に失敗しました:`, error);
+      failed.push({ postId: post.id, title: post.article.title, error: describeAiError(error) });
+    }
+  });
+
+  const skipIds = [...excludeIds, ...failed.map((f) => f.postId)];
+  const remaining = await prisma.snsPost.count({ where: { ...pendingRephraseWhere(today), id: { notIn: skipIds } } });
+  return { rephrased, failed, remaining };
+}
+
+export interface StatusChangeResult {
+  count: number;
+  /** 使用履歴のため、変えなかった数 */
+  locked: number;
+  /** 言い回しの変更がまだのため、承認しなかった数 */
+  unrephrased: number;
+}
+
+/** 承認・スキップ・承認待ちへの戻し。承認済み以外にしたものは、日付・枠の割り当ても外す。使用履歴は変えない。 */
+export async function changePostStatus(ids: string[], status: SnsStatus): Promise<StatusChangeResult> {
+  const today = jstDateKey(new Date());
+  await releaseExpiredReservations(today);
+  const rows = await prisma.snsPost.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, status: true, scheduledDate: true, needsRephrase: true },
+  });
+
+  const locked = status === "approved" ? [] : rows.filter((r) => isUsedHistory(r, today));
+  const unrephrased = status === "approved" ? rows.filter((r) => r.needsRephrase) : [];
+  const excluded = new Set([...locked, ...unrephrased].map((r) => r.id));
+  const targets = rows.filter((r) => !excluded.has(r.id)).map((r) => r.id);
+
+  const result = await prisma.snsPost.updateMany({
+    where: { id: { in: targets } },
+    data: status === "approved" ? { status } : { status, ...CLEARED_SCHEDULE },
+  });
+  await deleteUnusedCopies();
+  return { count: result.count, locked: locked.length, unrephrased: unrephrased.length };
 }
 
 export interface ScheduleUpdate {
@@ -225,8 +400,9 @@ export async function clearUpcomingSchedule(): Promise<number> {
   const tomorrow = addDaysToDateKey(jstDateKey(new Date()), 1);
   const result = await prisma.snsPost.updateMany({
     where: { scheduledDate: { gte: tomorrow } },
-    data: { scheduledDate: null, slot: null, scheduledTime: null, replyTime: null },
+    data: CLEARED_SCHEDULE,
   });
+  await deleteUnusedCopies();
   return result.count;
 }
 
@@ -265,7 +441,7 @@ async function loadUsedMinutes(dates: string[], excludeIds: string[]): Promise<M
   const used = new Map<string, number[]>();
   if (dates.length === 0) return used;
   const rows = await prisma.snsPost.findMany({
-    where: { scheduledDate: { in: dates }, id: { notIn: excludeIds }, status: "approved" },
+    where: { scheduledDate: { in: dates }, id: { notIn: excludeIds } },
     select: { scheduledDate: true, scheduledTime: true, replyTime: true },
   });
   for (const row of rows) {
