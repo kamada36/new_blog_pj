@@ -10,6 +10,7 @@
     "start": "next start",
     "lint": "eslint",
     "postinstall": "prisma generate",
+    "seo:rewrite": "tsx --conditions=react-server scripts/seo-rewrite.ts",
     "import:wordpress": "tsx scripts/import-wordpress.ts",
     "import:wordpress-sql": "tsx scripts/import-wordpress-sql.ts"
   },
