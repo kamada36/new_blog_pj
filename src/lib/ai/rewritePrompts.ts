@@ -69,6 +69,11 @@ export interface RewritePromptInput {
    * 追加指示の中では、コードの代わりに目印文字列が書かれている。
    */
   affiliateTokens?: { token: string; kind: "text" | "banner" }[];
+  /**
+   * SEOデータ連携(src/lib/seo/)を使うときだけ渡す。section は収集済みのSEOデータ、rules は追加するリライトのルール。
+   * 渡さなければ、従来どおりのプロンプトになる。
+   */
+  seo?: { section: string; rules: string[] };
 }
 
 /** 追加指示の中の目印文字列(アフィリエイトのリンク)の扱い。実際のリンクは、リライト後にプログラムが元のまま差し込む。 */
@@ -84,7 +89,7 @@ function buildAffiliateTokenRules(tokens: NonNullable<RewritePromptInput["affili
 }
 
 export function buildRewritePrompt(input: RewritePromptInput): { system: string; prompt: string } {
-  const { title, contentMarkdown, instruction, internalLinks, internalLinkFormat, insertUpdatedNote, resident, affiliateTokens } =
+  const { title, contentMarkdown, instruction, internalLinks, internalLinkFormat, insertUpdatedNote, resident, affiliateTokens, seo } =
     input;
   const hasInstruction = Boolean(instruction?.trim());
   const today = formatJapaneseDate();
@@ -112,6 +117,8 @@ export function buildRewritePrompt(input: RewritePromptInput): { system: string;
     );
   }
 
+  if (seo) rules.push(...seo.rules);
+
   const system = `あなたはプロのWebライター兼SEOスペシャリストです。このブログの既存記事(Markdown)をリライトします。
 今日の日付は${today}です。
 
@@ -120,7 +127,11 @@ ${buildSiteConcept(resident)}
 ${MARKDOWN_GUIDELINES}
 
 # リライトの方針
-リライトは「別の記事に書き換える」ことではなく、「今の記事の意味と構成を保ったまま、読みやすさ・分かりやすさ・サイトの語り口との一貫性を高める」ことです。上記のMarkdownの書き方は、リライト後の本文にも適用してください(ただし既存の見出しの階層や構成は変更しない)。`;
+リライトは「別の記事に書き換える」ことではなく、「今の記事の意味と構成を保ったまま、読みやすさ・分かりやすさ・サイトの語り口との一貫性を高める」ことです。上記のMarkdownの書き方は、リライト後の本文にも適用してください(ただし既存の見出しの階層や構成は変更しない)。${
+    seo
+      ? "\n\n# SEOデータ連携時の追加方針\n今回は、検索データ(サジェスト・競合・Search Console)に基づく「不足情報の追記」を伴うリライトです。ただし、筆者の実体験・口調・既存の構成を保つことが最優先で、追記は既存の文章を活かす形で行います。見出しの追加・FAQの拡充はルールの指示の範囲で認めます。"
+      : ""
+  }`;
 
   const instructionSection = hasInstruction ? `\n# この記事固有の追加指示(最優先で反映すること)\n${instruction!.trim()}\n` : "";
 
@@ -131,7 +142,7 @@ ${title}
 
 # 記事本文(Markdown)
 ${contentMarkdown}
-${instructionSection}${buildInternalLinkSection(internalLinks, internalLinkFormat)}
+${instructionSection}${buildInternalLinkSection(internalLinks, internalLinkFormat)}${seo?.section ?? ""}
 # リライトのルール(必須)
 ${rules.map((rule, i) => `${i + 1}. ${rule}`).join("\n")}`;
 

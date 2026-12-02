@@ -57,3 +57,6 @@ next-env.d.ts
 /reference-tools/
 # Netlifyのバックグラウンド関数のビルド出力(scripts/build-netlify-functions.mjs)
 /netlify/functions/
+
+# SEOデータ連携リライトの中間データ・分析レポート・サジェストのキャッシュ(scripts/seo-rewrite.ts / 管理画面のSEO連携)
+/tmp/

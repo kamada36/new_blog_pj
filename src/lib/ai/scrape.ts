@@ -44,7 +44,7 @@ export function assertPublicHttpUrl(raw: string): URL {
   return url;
 }
 
-async function fetchWithCheckedRedirects(startUrl: URL, signal: AbortSignal): Promise<Response> {
+export async function fetchWithCheckedRedirects(startUrl: URL, signal: AbortSignal): Promise<Response> {
   let current = startUrl;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const res = await fetch(current, {
