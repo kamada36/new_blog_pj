@@ -147,7 +147,9 @@ const RELATIVE_LINK_PATTERN = /\]\((\/[^)\s]*)\)/g;
 /** ブログカード・商品リンク等のショートコード(吹き出し [sc ...] は台詞を磨くので対象外) */
 // 旧形式の吹き出し(「> ![sc-balloon-l](アイコンURL)」の囲み)も、同じくアイコンなので対象外
 const BALLOON_PATTERN = /\\?\[sc\s+[^\]]*?\\?\]|!\[sc-balloon[^\]]*\]\([^)]*\)/g;
-const SHORTCODE_PATTERN = /\[vc-[a-z0-9_-]+[^\]]*\]/gi;
+/** 吹き出しキャラクターのアイコン画像(avatar・easy-peasy_xxx。-150x150 などのサイズ違いを含む)。収益導線ではない。 */
+const BALLOON_ICON_URL = /\/(avatar|easy-peasy_[A-Za-z0-9]+)(-\d+x\d+)?\.(png|jpe?g|webp|gif)$/i;
+const SHORTCODE_PATTERN =/\[vc-[a-z0-9_-]+[^\]]*\]/gi;
 
 function countMap(items: string[]): Map<string, number> {
   const map = new Map<string, number>();
@@ -158,10 +160,11 @@ function countMap(items: string[]): Map<string, number> {
 /** 本文から、保護すべき文字列(URL・相対リンク・ショートコード)を出現回数つきで集める。 */
 export function collectProtectedTokens(rawMarkdown: string): Map<string, number> {
   // 生HTMLの <a href="...&amp;..."> をMarkdownのリンクへ置き換えても同じURLとして数える。
-  // 吹き出し([sc ...])のアイコン画像は、既存のリライトが感情(emotion)に応じて差し替える仕様なので、保護の対象から外す。
+  // 吹き出し([sc ...])と、そのキャラクターのアイコン画像は、既存のリライトが感情(emotion)に応じて差し替えたり、
+  // 「キャラの画像だけの行」を吹き出しへ変換する指示も出せるため、収益導線ではなく保護の対象から外す。
   const markdown = rawMarkdown.replace(/&amp;/g, "&").replace(BALLOON_PATTERN, " ");
   const tokens = [
-    ...(markdown.match(URL_PATTERN) ?? []).map((u) => u.replace(/[.,、。]+$/, "")),
+    ...(markdown.match(URL_PATTERN) ?? []).map((u) => u.replace(/[.,、。]+$/, "")).filter((u) => !BALLOON_ICON_URL.test(u)),
     ...[...markdown.matchAll(RELATIVE_LINK_PATTERN)].map((m) => m[1]),
     ...(markdown.match(SHORTCODE_PATTERN) ?? []),
   ];
