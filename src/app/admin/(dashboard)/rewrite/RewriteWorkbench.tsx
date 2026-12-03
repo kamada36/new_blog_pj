@@ -17,6 +17,8 @@ import {
 } from "./actions";
 import { LinkIndexPanel } from "./LinkIndexPanel";
 import { LinkSuggestionsPanel } from "./LinkSuggestionsPanel";
+import { DEFAULT_SEO_STATE, SeoOptionsPanel, SeoReportPanel, type SeoPanelState } from "./SeoPanel";
+import type { SeoReportView } from "@/lib/seo/types";
 
 export type RewriteRow = {
   id: string;
@@ -87,6 +89,10 @@ export function RewriteWorkbench({
   const indexedCount = linkStatus?.indexed ?? 0;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [liveBody, setLiveBody] = useState("");
+  // SEOデータ連携(記事ごとの設定・実行中の進捗・直近のレポート)
+  const [seoStates, setSeoStates] = useState<Record<string, SeoPanelState>>({});
+  const [progress, setProgress] = useState("");
+  const [seoReports, setSeoReports] = useState<Record<string, SeoReportView>>({});
   const [toasts, setToasts] = useState<Toast[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const modelRestoredRef = useRef(false);
@@ -150,6 +156,17 @@ export function RewriteWorkbench({
 
     setBusyId(row.id);
     setLiveBody("");
+    setProgress("");
+    const seoState = seoStates[row.id];
+    const seo = seoState?.enabled
+      ? {
+          keywords: seoState.keywords,
+          keywordMode: seoState.keywordMode,
+          competitorUrls: seoState.competitors.split("\n").map((u) => u.trim()).filter(Boolean),
+          preset: "lite" as const,
+          useGsc: seoState.useGsc,
+        }
+      : undefined;
     const controller = new AbortController();
     abortRef.current = controller;
     let live = "";
@@ -165,13 +182,17 @@ export function RewriteWorkbench({
           internalLinkFormat: linkFormat,
           publishStatus,
           insertUpdatedNote,
+          seo,
         },
         (event) => {
-          if (event.type === "delta") {
+          if (event.type === "progress") {
+            setProgress(event.message);
+          } else if (event.type === "delta") {
             live += event.text;
             // 本文の後ろに続く変更概要(===SUMMARY===以降)はプレビューに出さない
             setLiveBody(live.split(/\n?===\s*SUMMARY\s*===/i)[0]);
           } else if (event.type === "result") {
+            if (event.result.seoReport) setSeoReports((prev) => ({ ...prev, [row.id]: event.result.seoReport! }));
             pushToast("success", event.result.summary ? `リライトして保存しました。${event.result.summary}` : "リライトして保存しました。");
             if (event.result.missingLinkUrls.length > 0) {
               pushToast("warning", `内部リンク${event.result.missingLinkUrls.length}件が本文に挿入されませんでした。もう一度リライトすると再試行できます。`);
@@ -197,6 +218,7 @@ export function RewriteWorkbench({
     } finally {
       setBusyId(null);
       setLiveBody("");
+      setProgress("");
       // リライトで本文が変わるため、「リンク済み」の判定を含む候補はサーバーから取り直す
       setFoundSuggestions((prev) => {
         const next = { ...prev };
@@ -385,6 +407,12 @@ export function RewriteWorkbench({
                   AIには見せず、元のリンクのまま改変なく本文へ差し込みます。「バナーの直下に入れる」「何度か入れる」などの位置の指示も書けます。
                 </p>
 
+                <SeoOptionsPanel
+                  state={seoStates[row.id] ?? DEFAULT_SEO_STATE}
+                  onChange={(next) => setSeoStates((prev) => ({ ...prev, [row.id]: next }))}
+                  disabled={busyId !== null}
+                />
+
                 <LinkSuggestionsPanel
                   articleId={row.id}
                   suggestions={foundSuggestions[row.id] ?? row.suggestions}
@@ -398,6 +426,9 @@ export function RewriteWorkbench({
                   disabled={busyId !== null || (linkStatus !== null && !keys.gemini && indexedCount === 0)}
                 />
 
+                {isBusy && progress && (
+                  <p className="mt-3 text-xs font-semibold text-accent-dark">{progress}</p>
+                )}
                 {isBusy && (
                   <pre className="mt-3 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface-muted px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground-muted">
                     {liveBody
@@ -407,6 +438,8 @@ export function RewriteWorkbench({
                       : "生成を開始しています…"}
                   </pre>
                 )}
+
+                {seoReports[row.id] && <SeoReportPanel report={seoReports[row.id]} />}
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-foreground-muted">

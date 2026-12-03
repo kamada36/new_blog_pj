@@ -3,6 +3,7 @@
 // 型付きのイベントとして分けた方が壊れにくいため置き換えた。
 // サーバー・クライアントの両方から使うため、Node固有APIには依存しない。
 
+import type { SeoReportView } from "@/lib/seo/types";
 import type { AiJobKind } from "./jobKinds";
 
 export type OutlineStreamEvent =
@@ -37,6 +38,8 @@ export type ArticleStreamEvent =
 
 export interface RewriteResultInfo {
   summary: string | null;
+  /** SEOデータ連携を使ったときの、使用キーワード・変更点などのレポート */
+  seoReport?: SeoReportView;
   /** 追加を依頼した内部リンクのうち、本文に入らなかったもののURL */
   missingLinkUrls: string[];
   status: string;
@@ -44,6 +47,8 @@ export interface RewriteResultInfo {
 
 export type RewriteStreamEvent =
   | { type: "delta"; text: string }
+  /** SEOデータの収集など、本文の生成の前段の進捗(画面に1行で出す) */
+  | { type: "progress"; message: string }
   | { type: "result"; result: RewriteResultInfo }
   | { type: "done" }
   | { type: "error"; message: string };

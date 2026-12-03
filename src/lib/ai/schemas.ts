@@ -59,6 +59,32 @@ export const articleRequestSchema = z.object({
   ...linksFields,
 });
 
+/**
+ * SEOデータ連携(src/lib/seo/)の指定。リライトのリクエストに seo が付いたときだけ、サジェスト・競合・GSCのデータを集めて
+ * プロンプトに加える(付いていなければ従来どおりのリライト)。
+ */
+export const seoOptionsSchema = z.object({
+  /** 手動指定のキーワード。カンマ区切りの文字列でも配列でもよい(空なら記事のメタ情報から自動抽出) */
+  keywords: z
+    .preprocess(
+      (value) => (typeof value === "string" ? value.split(/[,，、\n]/) : value),
+      z.array(z.string().trim().max(60)).max(5)
+    )
+    .transform((list) => list.filter((k) => k.length > 0))
+    .default([]),
+  /** override: 手動指定だけを使う / merge: 自動抽出したキーワードに手動指定を足す */
+  keywordMode: z.enum(["override", "merge"]).default("override"),
+  /** 競合の記事URL。空なら(環境変数が設定されていれば)検索上位から取得し、未設定なら競合の分析を省く */
+  competitorUrls: z
+    .array(z.string().trim().max(2000))
+    .max(5)
+    .default([])
+    .transform((urls) => urls.filter((u) => /^https?:\/\//i.test(u))),
+  /** lite: 管理画面向け(取得が速い) / full: 50音まで広げる(時間がかかる) */
+  preset: z.enum(["lite", "full"]).default("lite"),
+  useGsc: z.boolean().default(true),
+});
+
 export const rewriteRequestSchema = z.object({
   articleId: z.string().min(1).max(100),
   modelId: z.string().trim().min(1).max(100),
@@ -68,8 +94,12 @@ export const rewriteRequestSchema = z.object({
   internalLinkFormat: z.enum(INTERNAL_LINK_FORMATS).default("card"),
   publishStatus: z.enum(["keep", "draft", "published"]).default("keep"),
   insertUpdatedNote: z.boolean().default(true),
+  /** SEOデータ連携を有効にする場合の指定。未指定なら従来どおりのリライト */
+  seo: seoOptionsSchema.optional(),
 });
 
 export type OutlineRequest = z.infer<typeof outlineRequestSchema>;
 export type ArticleRequest = z.infer<typeof articleRequestSchema>;
+export type SeoOptionsInput = z.input<typeof seoOptionsSchema>;
+export type SeoOptions = z.infer<typeof seoOptionsSchema>;
 export type RewriteRequest = z.infer<typeof rewriteRequestSchema>;

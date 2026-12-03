@@ -56,6 +56,10 @@ WP_IMPORT_DRY_RUN=true npm run import:wordpress
 `wpId`（WP側の投稿ID）で突き合わせて upsert するため、何度実行しても重複作成されません。
 詳細は `scripts/import-wordpress.ts` のコメントを参照。
 
+## SEOデータ連携リライト
+
+管理画面のAIリライト（`/admin/rewrite`）で「SEOデータを使ってリライトする」を選ぶと、Googleサジェスト・競合の見出し・Search Consoleの実績を集めて、不足している見出し・FAQを補うリライトができます。CLI（`npm run seo:rewrite -- --slug <スラッグ> --dry-run`）で、DBを変更せずに試せます。設定・環境変数・手順は [docs/seo-rewrite.md](docs/seo-rewrite.md) を参照してください。
+
 ## ディレクトリ構成（抜粋）
 
 - `src/app/(site)` … 公開側ページ（トップ・記事・カテゴリー・固定ページなど）
