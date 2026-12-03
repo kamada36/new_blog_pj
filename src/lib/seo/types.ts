@@ -1,5 +1,6 @@
 // SEOデータ連携リライトで受け渡すデータの型。クライアント(管理画面)からも読むため、Node固有APIには依存しない。
 import type { SeoPreset } from "./config";
+import type { MetaDecision } from "./meta";
 
 export type KeywordSource = "manual" | "metaKeywords" | "tag" | "tag+title" | "title";
 
@@ -132,6 +133,10 @@ export interface SeoReportView {
   warnings: string[];
   ai: SeoAiReport | null;
   protection: ProtectionCheck;
+  /** タイトル(metaTitle)・メタディスクリプションの選別結果。null = 案が無い、または自動反映が無効 */
+  meta: MetaDecision | null;
+  /** 選別した値を実際にDBへ反映したか(ドライランでは false) */
+  metaApplied: boolean;
   /** ローカルに保存したレポートのフォルダ(本番の関数では null) */
   reportDir: string | null;
 }

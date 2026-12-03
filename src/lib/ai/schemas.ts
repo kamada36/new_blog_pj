@@ -83,6 +83,8 @@ export const seoOptionsSchema = z.object({
   /** lite: 管理画面向け(取得が速い) / full: 50音まで広げる(時間がかかる) */
   preset: z.enum(["lite", "full"]).default("lite"),
   useGsc: z.boolean().default(true),
+  /** AIのタイトル案・メタディスクリプション案から最適なものを選び、リライトと一緒に反映する(元に戻すで復元できる) */
+  applyMeta: z.boolean().default(true),
 });
 
 export const rewriteRequestSchema = z.object({

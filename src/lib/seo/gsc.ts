@@ -21,6 +21,36 @@ export interface GscCredentials {
   tokenUri: string;
 }
 
+interface ServiceAccountJson {
+  client_email?: string;
+  private_key?: string;
+  token_uri?: string;
+}
+
+/**
+ * 環境変数の値から、サービスアカウントのJSONを取り出す。次の形をすべて受け付ける:
+ *   JSONそのまま / base64 / それらを '...' や "..." で囲んだもの(.env の書き方のまま、Netlifyの画面に貼った場合)
+ */
+export function parseServiceAccountJson(raw: string): ServiceAccountJson | null {
+  const trimmed = raw.trim();
+  const quoted = /^(['"`])([\s\S]*)\1$/.exec(trimmed);
+  const unquoted = quoted ? quoted[2].trim() : trimmed;
+  const candidates = new Set([trimmed, unquoted]);
+  for (const text of [...candidates]) candidates.add(Buffer.from(text, "base64").toString("utf8").trim());
+  for (const text of candidates) {
+    if (!text.startsWith("{") && !text.startsWith('"')) continue;
+    try {
+      let value: unknown = JSON.parse(text);
+      // JSONが文字列として二重に包まれている場合("{\"type\":...}")
+      if (typeof value === "string") value = JSON.parse(value);
+      if (value && typeof value === "object" && "client_email" in value) return value as ServiceAccountJson;
+    } catch {
+      // 次の候補へ
+    }
+  }
+  return null;
+}
+
 /** 環境変数から認証情報を読む。未設定・形式不正は null(理由は reason に入る)。 */
 export function readGscCredentials(env: NodeJS.ProcessEnv = process.env): { credentials: GscCredentials | null; reason?: string } {
   const raw = env.GSC_SERVICE_ACCOUNT_JSON?.trim();
@@ -29,15 +59,17 @@ export function readGscCredentials(env: NodeJS.ProcessEnv = process.env): { cred
   let tokenUri = DEFAULT_TOKEN_URI;
 
   if (raw) {
-    try {
-      const text = raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8");
-      const json = JSON.parse(text) as { client_email?: string; private_key?: string; token_uri?: string };
-      email = json.client_email;
-      key = json.private_key;
-      if (json.token_uri) tokenUri = json.token_uri;
-    } catch {
-      return { credentials: null, reason: "GSC_SERVICE_ACCOUNT_JSON を読み取れませんでした(JSONまたはbase64のJSONを設定してください)。" };
+    const json = parseServiceAccountJson(raw);
+    if (!json) {
+      return {
+        credentials: null,
+        reason:
+          "GSC_SERVICE_ACCOUNT_JSON を読み取れませんでした(JSON全体、またはそのbase64を設定してください。Netlifyの環境変数では、外側の引用符も値の一部になります)。",
+      };
     }
+    email = json.client_email;
+    key = json.private_key;
+    if (json.token_uri) tokenUri = json.token_uri;
   }
   if (!email || !key) {
     return { credentials: null, reason: "GSCの認証情報(GSC_SERVICE_ACCOUNT_JSON)が未設定のため、スキップしました。" };

@@ -14,6 +14,7 @@
  *   --preset lite|full    サジェストの取得範囲(既定: full。lite は50音を省く)
  *   --model <id>          リライトに使うモデル(既定: 管理画面のリライトと同じ)
  *   --no-gsc              Search Consoleを使わない
+ *   --no-meta             タイトル・メタディスクリプションの選別(管理画面では自動反映)を行わない
  *
  * 本番の記事への反映は、管理画面(/admin/rewrite)の「SEOデータを使う」から行う(確定・元に戻す操作が使えるため)。
  * このCLIは本番データを書き換えない。実行には --conditions=react-server が必要(npm script で指定済み)。
@@ -85,6 +86,7 @@ async function main() {
     competitorUrls: (values.get("competitors") ?? "").split(",").map((u) => u.trim()).filter(Boolean),
     preset,
     useGsc: !flags.has("no-gsc"),
+    applyMeta: !flags.has("no-meta"),
   };
   const modelId = values.get("model") ?? DEFAULT_REWRITE_MODEL;
 
@@ -119,6 +121,13 @@ async function main() {
     if (report) {
       console.log(`収益導線の保護チェック: ${report.protection.ok ? "OK" : `NG(欠落: ${report.protection.missing.join(", ")})`}`);
       if (report.protection.missingNumbers.length > 0) console.log(`警告: 元記事にあった数字がリライト後に見当たりません: ${report.protection.missingNumbers.join(", ")}`);
+      for (const d of [report.meta?.title, report.meta?.description]) {
+        if (!d) continue;
+        const name = d.field === "metaTitle" ? "タイトル" : "メタディスクリプション";
+        console.log(d.applied ? `${name}: 管理画面なら更新される(今回は反映せず)
+  変更前: ${d.before || "(未設定)"}
+  変更後: ${d.after}` : `${name}: 変更なし(${d.reason})`);
+      }
       console.log(`レポート: ${report.reportDir ?? "(保存なし)"}`);
     } else {
       console.log("SEOデータが使えなかったため、通常のリライトとして実行しました。");
