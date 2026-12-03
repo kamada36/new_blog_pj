@@ -13,6 +13,8 @@ export interface SeoPanelState {
   /** 1行に1URL。空なら競合の分析は(検索APIが設定されていなければ)省く */
   competitors: string;
   useGsc: boolean;
+  /** AIのタイトル案・メタディスクリプション案から最適なものを選んで、リライトと一緒に反映する */
+  applyMeta: boolean;
 }
 
 export const DEFAULT_SEO_STATE: SeoPanelState = {
@@ -21,6 +23,7 @@ export const DEFAULT_SEO_STATE: SeoPanelState = {
   keywordMode: "override",
   competitors: "",
   useGsc: true,
+  applyMeta: true,
 };
 
 const INPUT_CLASS =
@@ -52,7 +55,7 @@ export function SeoOptionsPanel({
       </label>
       <p className="mt-1 text-xs text-foreground-muted">
         Googleサジェスト・競合記事の見出し・Search Consoleの実績を集め、不足している検索意図・見出し・FAQを補います(体験談・数字・リンクは変更しません)。
-        収集に1〜2分ほど余分にかかります。タイトル・メタディスクリプションは案の提示のみで、自動では書き換えません。
+        収集に1〜2分ほど余分にかかります。
       </p>
 
       {state.enabled && (
@@ -103,6 +106,10 @@ export function SeoOptionsPanel({
             <input type="checkbox" checked={state.useGsc} onChange={(e) => set({ useGsc: e.target.checked })} disabled={disabled} />
             Search Consoleの実績(順位5〜20位・CTRが低いクエリ)を使う(未設定・データ0件のときは自動でスキップ)
           </label>
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={state.applyMeta} onChange={(e) => set({ applyMeta: e.target.checked })} disabled={disabled} />
+            AIの案から最適なタイトル(検索結果の表示)・メタディスクリプションを選び、一緒に反映する(「元に戻す」で復元できます。現在の値のほうが良ければ変えません)
+          </label>
         </div>
       )}
     </div>
@@ -152,15 +159,33 @@ export function SeoReportPanel({ report }: { report: SeoReportView }) {
             </ul>
           </div>
         )}
+        {report.meta && [report.meta.title, report.meta.description].map((d) =>
+          d ? (
+            <div key={d.field} className="rounded-lg border border-border bg-surface p-2">
+              <p className="font-semibold">
+                {d.field === "metaTitle" ? "タイトル(検索結果の表示)" : "メタディスクリプション"}:{" "}
+                {d.applied ? (report.metaApplied ? "自動で更新しました" : "更新案(反映していません)") : "変更なし"}
+              </p>
+              {d.applied && (
+                <p className="mt-1 break-words">
+                  <span className="text-foreground-muted">変更前: {d.before || "(未設定)"}</span>
+                  <br />
+                  変更後: {d.after}
+                </p>
+              )}
+              <p className="mt-1 text-foreground-muted">{d.reason}</p>
+            </div>
+          ) : null
+        )}
         {ai && ai.titleSuggestions.length > 0 && (
           <div>
-            <p className="font-semibold">タイトル案(自動では反映していません)</p>
+            <p className="font-semibold">タイトル案(AIの全候補)</p>
             <ul className="list-disc pl-5">{ai.titleSuggestions.map((t) => <li key={t}>{t}</li>)}</ul>
           </div>
         )}
         {ai && ai.metaDescriptionSuggestions.length > 0 && (
           <div>
-            <p className="font-semibold">メタディスクリプション案</p>
+            <p className="font-semibold">メタディスクリプション案(AIの全候補)</p>
             <ul className="list-disc pl-5">{ai.metaDescriptionSuggestions.map((t) => <li key={t}>{t}</li>)}</ul>
           </div>
         )}

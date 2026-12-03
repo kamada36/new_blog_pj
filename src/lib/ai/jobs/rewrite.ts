@@ -11,6 +11,7 @@ import {
   finalizeRewrite,
   getResidentPersona,
   logRewrite,
+  recordOriginalMetaIfAbsent,
   saveRewriteBackupIfAbsent,
 } from "@/lib/ai/articleStore";
 import { collectLinkedSlugs, loadReasons } from "@/lib/ai/linkIndex";
@@ -35,6 +36,7 @@ import {
   checkProtectedElements,
   splitSeoReport,
 } from "@/lib/seo/prompt";
+import { selectMeta, type MetaDecision } from "@/lib/seo/meta";
 import { buildReportView, createFileSuggestCache, saveReportFiles } from "@/lib/seo/report";
 import type { ProtectionCheck, SeoAiReport, SeoContext, SeoReportView } from "@/lib/seo/types";
 import type { JobContext } from "./context";
@@ -82,6 +84,7 @@ export async function runRewriteJob(
       publishedAt: true,
       contentMarkdown: true,
       metaTitle: true,
+      metaDescription: true,
       metaKeywords: true,
       tags: { select: { name: true } },
       category: { select: { name: true } },
@@ -196,6 +199,8 @@ export async function runRewriteJob(
     protection: ProtectionCheck | null;
     summary: string | null;
     rewritten?: string;
+    meta?: MetaDecision | null;
+    metaApplied?: boolean;
   }): string | null => {
     if (!seoContext) return null;
     reportSaved = true;
@@ -264,11 +269,29 @@ export async function runRewriteJob(
 
     // SEO連携: 収益導線(URL・内部リンク・ショートコード)が1つでも欠けていたら保存しない。レポートは先にローカルへ残す。
     let seoReport: SeoReportView | undefined;
+    let metaUpdate: { metaTitle?: string; metaDescription?: string } | undefined;
     if (seoContext) {
       const protection = checkProtectedElements(article.contentMarkdown, rewritten);
       if (!split.report) seoContext.warnings.push("AIのSEOレポート(変更点・タイトル案など)を読み取れませんでした。");
-      const reportDir = persistReport({ ai: split.report, rawAiReport: split.raw, protection, summary, rewritten });
-      seoReport = buildReportView(seoContext, split.report, protection, reportDir);
+      // タイトル(metaTitle)・メタディスクリプションは、AIの案から最適なものをプログラムで選ぶ(現在の値のほうが良ければ変えない)
+      const metaDecision =
+        body.seo?.applyMeta !== false
+          ? selectMeta(split.report, seoContext.keywords, seoContext.gsc.top, {
+              title: article.title,
+              metaTitle: article.metaTitle,
+              metaDescription: article.metaDescription,
+            })
+          : null;
+      if (metaDecision) {
+        metaUpdate = {
+          ...(metaDecision.title?.applied ? { metaTitle: metaDecision.title.after } : {}),
+          ...(metaDecision.description?.applied ? { metaDescription: metaDecision.description.after } : {}),
+        };
+        if (Object.keys(metaUpdate).length === 0) metaUpdate = undefined;
+      }
+      const metaApplied = !dryRun && metaUpdate !== undefined && protection.ok;
+      const reportDir = persistReport({ ai: split.report, rawAiReport: split.raw, protection, summary, rewritten, meta: metaDecision, metaApplied });
+      seoReport = buildReportView(seoContext, split.report, protection, reportDir, metaDecision, metaApplied);
       if (!protection.ok) {
         const shown = protection.missing.slice(0, 5).join("、");
         throw new Error(
@@ -278,7 +301,11 @@ export async function runRewriteJob(
     }
 
     // ドライランでは、保存も履歴もしない(本文・バックアップ・ログのどれも変えない)
-    const { status } = dryRun ? { status: article.status } : await applyRewrite(article, rewritten, body.publishStatus);
+    // 「元に戻す」でタイトル・メタディスクリプションも戻せるよう、書き換える前に元の値を退避する
+    if (!dryRun && metaUpdate) {
+      await recordOriginalMetaIfAbsent(article.id, { metaTitle: article.metaTitle, metaDescription: article.metaDescription });
+    }
+    const { status } = dryRun ? { status: article.status } : await applyRewrite(article, rewritten, body.publishStatus, metaUpdate);
     if (!dryRun) await logRewrite({ ...logBase, status: "success", summary });
 
     const missingLinkUrls = internalLinks.filter((link) => !rewritten.includes(link.url)).map((link) => link.url);
