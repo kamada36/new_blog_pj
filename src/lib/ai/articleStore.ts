@@ -260,10 +260,26 @@ function revalidateArticlePaths() {
   revalidatePath("/admin/affiliates");
 }
 
+/**
+ * SEOリライトがタイトル(metaTitle)・メタディスクリプションを書き換える前に、元の値を退避する。
+ * 既に退避済み(連続リライト)なら上書きしない(最初の原文を保つ)。バックアップが無ければ何もしない。
+ */
+export async function recordOriginalMetaIfAbsent(
+  articleId: string,
+  meta: { metaTitle: string; metaDescription: string }
+): Promise<void> {
+  await prisma.articleRewriteBackup.updateMany({
+    where: { articleId, originalMetaTitle: null, originalMetaDescription: null },
+    data: { originalMetaTitle: meta.metaTitle, originalMetaDescription: meta.metaDescription },
+  });
+}
+
 export async function applyRewrite(
   article: { id: string; slug: string; status: string; publishedAt: Date | null },
   contentMarkdown: string,
-  publish: PublishChoice
+  publish: PublishChoice,
+  /** SEOリライトで自動更新するタイトル(metaTitle)・メタディスクリプション。指定したものだけ書き換える */
+  meta?: { metaTitle?: string; metaDescription?: string }
 ): Promise<{ status: string }> {
   const status = publish === "keep" ? article.status : publish;
   const publishedAt =
@@ -271,7 +287,7 @@ export async function applyRewrite(
 
   await prisma.article.update({
     where: { id: article.id },
-    data: { contentMarkdown, status, publishedAt },
+    data: { contentMarkdown, status, publishedAt, ...(meta ?? {}) },
   });
   await syncArticleAffiliateLinksSafely(prisma, article.id, contentMarkdown);
   revalidateArticlePaths();
@@ -290,6 +306,9 @@ export async function revertRewrite(articleId: string): Promise<{ title: string;
         contentMarkdown: backup.originalContent,
         status: backup.originalStatus,
         publishedAt: backup.originalPublishedAt,
+        // SEOリライトで自動更新したタイトル・メタディスクリプションも、退避してあれば元に戻す
+        ...(backup.originalMetaTitle !== null ? { metaTitle: backup.originalMetaTitle } : {}),
+        ...(backup.originalMetaDescription !== null ? { metaDescription: backup.originalMetaDescription } : {}),
       },
       select: { title: true, slug: true },
     }),

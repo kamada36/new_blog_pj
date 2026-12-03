@@ -217,6 +217,9 @@ model ArticleRewriteBackup {
   originalContent     String
   originalStatus      String
   originalPublishedAt DateTime?
+  // SEOリライトがタイトル(metaTitle)・メタディスクリプションを自動更新したときの、更新前の値。null = 退避していない(復元しない)
+  originalMetaTitle       String?
+  originalMetaDescription String?
   createdAt           DateTime  @default(now())
 
   article Article @relation(fields: [articleId], references: [id], onDelete: Cascade)

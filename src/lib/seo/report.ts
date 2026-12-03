@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { decodeSlug } from "@/lib/slug";
+import type { MetaDecision } from "./meta";
 import type { ProtectionCheck, SeoAiReport, SeoContext, SeoReportView } from "./types";
 
 export const REPORT_ROOT = path.join("tmp", "seo-reports");
@@ -18,7 +19,9 @@ export function buildReportView(
   ctx: SeoContext,
   ai: SeoAiReport | null,
   protection: ProtectionCheck,
-  reportDir: string | null
+  reportDir: string | null,
+  meta: MetaDecision | null = null,
+  metaApplied = false
 ): SeoReportView {
   return {
     keywords: ctx.keywords,
@@ -35,6 +38,8 @@ export function buildReportView(
     warnings: ctx.warnings,
     ai,
     protection,
+    meta,
+    metaApplied,
     reportDir,
   };
 }
@@ -65,6 +70,8 @@ export function renderReportMarkdown(input: {
   ai: SeoAiReport | null;
   protection: ProtectionCheck | null;
   summary: string | null;
+  meta?: MetaDecision | null;
+  metaApplied?: boolean;
 }): string {
   const { ctx, ai, protection } = input;
   const lines: string[] = [
@@ -101,6 +108,20 @@ export function renderReportMarkdown(input: {
 
   if (ai) {
     lines.push("", "## タイトル案", list(ai.titleSuggestions), "", "## メタディスクリプション案", list(ai.metaDescriptionSuggestions));
+    if (input.meta && (input.meta.title || input.meta.description)) {
+      lines.push("", `## タイトル・メタディスクリプションの選別(${input.metaApplied ? "DBへ反映しました" : "反映していません(ドライラン・または保存前)"})`);
+      for (const d of [input.meta.title, input.meta.description]) {
+        if (!d) continue;
+        lines.push(
+          "",
+          `### ${d.field === "metaTitle" ? "タイトル(metaTitle)" : "メタディスクリプション"}: ${d.applied ? "変更" : "変更なし"}`,
+          `- 現在: ${d.before || "(未設定)"}`,
+          `- 採用: ${d.after || "(未設定)"}`,
+          `- 理由: ${d.reason}`,
+          "- 候補の採点: " + d.candidates.map((c) => `${c.text}(${c.rejected ? "除外: " + c.rejected : c.score + "点"})`).join(" / ")
+        );
+      }
+    }
     lines.push("", "## 体験談を足すと強くなる箇所の提案(筆者向け)", list(ai.experienceHints));
     lines.push("", "## 公開前に確認が必要な追記事実(料金・数値・サービス内容など)", list(ai.factChecks));
   }
@@ -122,6 +143,8 @@ export interface SaveReportInput {
   rawAiReport?: string | null;
   protection: ProtectionCheck | null;
   summary: string | null;
+  meta?: MetaDecision | null;
+  metaApplied?: boolean;
   original?: string;
   rewritten?: string;
   prompt?: { system: string; prompt: string };

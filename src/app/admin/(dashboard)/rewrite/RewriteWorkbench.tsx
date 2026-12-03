@@ -165,6 +165,7 @@ export function RewriteWorkbench({
           competitorUrls: seoState.competitors.split("\n").map((u) => u.trim()).filter(Boolean),
           preset: "lite" as const,
           useGsc: seoState.useGsc,
+          applyMeta: seoState.applyMeta,
         }
       : undefined;
     const controller = new AbortController();
