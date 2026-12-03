@@ -86,7 +86,7 @@ CLIは本番データを書き換えません。記事への反映は管理画�
 | 変数 | 用途 |
 |---|---|
 | `GSC_SERVICE_ACCOUNT_JSON` | Search Consoleのサービスアカウントの**JSONキー**(JSONそのまま、またはbase64) |
-| `GSC_SITE_URL` | Search Consoleのプロパティ。ドメインプロパティなら `sc-domain:resilient-cer.com`、URLプレフィックスなら `https://resilient-cer.com/`。未設定なら `NEXT_PUBLIC_SITE_URL` を使う |
+| `GSC_SITE_URL` | Search Consoleのプロパティ。ドメインプロパティなら `sc-domain:example.com`、URLプレフィックスなら `https://example.com/` の形(自分のドメインに置き換える。※実際の値をこのファイルに書くと、Netlifyのシークレットスキャンがビルドを失敗させる)。未設定なら `NEXT_PUBLIC_SITE_URL` を使う |
 | `GOOGLE_CSE_API_KEY` / `GOOGLE_CSE_ID` | 競合URLを検索上位から自動取得する場合のみ(Programmable Searchの無料枠は1日100クエリ)。未設定なら競合URLは手動指定のみ |
 
 AIは既存の `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` をそのまま使います。
