@@ -135,9 +135,10 @@ export async function fetchGscQueries(pageUrls: string[], signal?: AbortSignal):
   const { credentials, reason } = readGscCredentials();
   if (!credentials) return empty("skipped", reason ?? "GSCの認証情報が未設定のため、スキップしました。");
 
-  // Netlifyの環境変数では、外側の引用符も値の一部になるため、取り除いて読む
-  const stripQuotes = (value: string | undefined) => value?.trim().replace(/^(['"`])([\s\S]*)\1$/, "$2").trim();
-  const siteUrl = stripQuotes(process.env.GSC_SITE_URL) || stripQuotes(process.env.NEXT_PUBLIC_SITE_URL);
+  // プロパティ名(sc-domain:... / https://...)に、引用符・空白・制御文字は含まれない。Netlifyの環境変数では、
+  // 貼り付けた引用符(半角・全角とも)や改行が値の一部になるため、すべて取り除いて読む
+  const cleanProperty = (value: string | undefined) => value?.replace(/[\s'"`‘’“”「」]/g, "");
+  const siteUrl = cleanProperty(process.env.GSC_SITE_URL) || cleanProperty(process.env.NEXT_PUBLIC_SITE_URL);
   if (!siteUrl) return empty("skipped", "GSC_SITE_URL(またはNEXT_PUBLIC_SITE_URL)が未設定のため、スキップしました。");
 
   const period = gscPeriod();
@@ -158,7 +159,7 @@ export async function fetchGscQueries(pageUrls: string[], signal?: AbortSignal):
       });
       if (!res.ok) {
         const detail = ((await res.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? `HTTP ${res.status}`;
-        return empty("error", `Search Console APIがエラーを返したため、スキップしました(${detail})。プロパティ(${siteUrl})にサービスアカウントを追加済みか確認してください。`, { period });
+        return empty("error", `Search Console APIがエラーを返したため、スキップしました(${detail})。プロパティ(${JSON.stringify(siteUrl)})にサービスアカウントを追加済みか確認してください。`, { period });
       }
       const data = (await res.json()) as { rows?: { keys: string[]; clicks: number; impressions: number; ctr: number; position: number }[] };
       const rows: GscRow[] = (data.rows ?? []).map((r) => ({
