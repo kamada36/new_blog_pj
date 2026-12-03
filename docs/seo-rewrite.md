@@ -98,6 +98,8 @@ AIは既存の `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` をそのまま使いま�
 3. [Search Console](https://search.google.com/search-console) → 対象プロパティ →「設定」→「ユーザーと権限」→「ユーザーを追加」で、サービスアカウントのメールアドレス(`xxx@xxx.iam.gserviceaccount.com`)を**制限付き**の権限で追加する。
 4. JSONの中身を、`.env` の `GSC_SERVICE_ACCOUNT_JSON` に設定する(1行にするか、`base64 -w0 key.json` の結果を入れる)。本番はNetlifyの環境変数に同じ値を設定する。
 
+**Netlifyの環境変数の注意**: `.env` では、値を `'...'` で囲んでも読み込み時に外れますが、Netlifyの画面では**引用符も値の一部**になります。Netlifyには、引用符なしで、JSON全体か base64 を貼ってください(コードは引用符付きの値も読めますが、引用符なしが確実です)。
+
 データが2日ほど遅れて反映される点と、公開直後の記事は0件になる点に注意してください(0件のときは自動でスキップされます)。
 
 ### 競合URLの自動取得(任意)
