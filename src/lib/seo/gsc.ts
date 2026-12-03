@@ -135,7 +135,9 @@ export async function fetchGscQueries(pageUrls: string[], signal?: AbortSignal):
   const { credentials, reason } = readGscCredentials();
   if (!credentials) return empty("skipped", reason ?? "GSCの認証情報が未設定のため、スキップしました。");
 
-  const siteUrl = process.env.GSC_SITE_URL?.trim() || process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  // Netlifyの環境変数では、外側の引用符も値の一部になるため、取り除いて読む
+  const stripQuotes = (value: string | undefined) => value?.trim().replace(/^(['"`])([\s\S]*)\1$/, "$2").trim();
+  const siteUrl = stripQuotes(process.env.GSC_SITE_URL) || stripQuotes(process.env.NEXT_PUBLIC_SITE_URL);
   if (!siteUrl) return empty("skipped", "GSC_SITE_URL(またはNEXT_PUBLIC_SITE_URL)が未設定のため、スキップしました。");
 
   const period = gscPeriod();
