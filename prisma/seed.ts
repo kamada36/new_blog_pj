@@ -1,6 +1,7 @@
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "../src/generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { PRIVACY_POLICY_MARKDOWN } from "./privacyPolicy";
 
 const adapter = new PrismaPg({
   connectionString: process.env.DATABASE_URL,
@@ -255,15 +256,7 @@ IT未経験者の転職支援に特化したサービスとして知られてい
     {
       slug: "privacy-policy",
       title: "プライバシーポリシー・免責事項",
-      content: `# プライバシーポリシー・免責事項
-
-## 個人情報の取り扱い
-
-当サイトのお問い合わせフォームで取得した情報は、お問い合わせへの対応のみに利用します。
-
-## 免責事項
-
-当サイトの内容は正確性に努めていますが、内容を保証するものではありません。当サイトの情報を利用して発生したいかなる損害についても責任を負いかねます。`,
+      content: PRIVACY_POLICY_MARKDOWN,
       metaTitle: "プライバシーポリシー・免責事項 | レジリエンサーCafe",
       metaDescription: "レジリエンサーCafeのプライバシーポリシーおよび免責事項です。",
     },
