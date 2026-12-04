@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Dancing_Script } from "next/font/google";
 import { getSiteSetting } from "@/lib/queries";
 import { getDefaultOgImage } from "@/lib/ogp/metadata";
+import { getAdSensePublisherId } from "@/lib/adsense";
 import "./globals.css";
 
 // 日本語のWebフォント(Noto Sans JPなど)は、字形ごとに数十〜百以上のファイルへ分割されていて、ページが使う文字の分だけ
@@ -23,6 +24,7 @@ const SITE_DESCRIPTION = "この一杯から始まる、IT転職への道しる�
 
 export async function generateMetadata(): Promise<Metadata> {
   const [{ faviconUrl }, ogImage] = await Promise.all([getSiteSetting(), getDefaultOgImage()]);
+  const adsensePublisherId = getAdSensePublisherId();
   return {
     metadataBase: new URL(siteUrl),
     title: {
@@ -52,6 +54,8 @@ export async function generateMetadata(): Promise<Metadata> {
     icons: { icon: faviconUrl ?? "/favicon-default.ico" },
     // 現行WordPressと同じURL(/feed/)のRSS。フィードリーダーが自動で見つけられるようにする
     alternates: { types: { "application/rss+xml": "/feed/" } },
+    // Googleアドセンスの申請・サイト連携の確認用(環境変数 ADSENSE_PUBLISHER_ID が設定されているときだけ出す。lib/adsense.ts)
+    ...(adsensePublisherId && { other: { "google-adsense-account": adsensePublisherId } }),
   };
 }
 
