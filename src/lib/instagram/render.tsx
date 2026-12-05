@@ -56,26 +56,30 @@ async function loadGoogleFont(family: string, weight: number, text: string): Pro
   return data;
 }
 
-/** 文字を、URLが長くなりすぎないよう、一定の数ずつに分ける(同じ名前のフォントを複数渡すと、足りない文字を順に探してくれる)。 */
-function chunkChars(text: string, size: number): string[] {
-  const unique = [...new Set([...text])].filter((c) => c.trim() !== "" && c !== "\n");
-  const chunks: string[] = [];
-  for (let i = 0; i < unique.length; i += size) chunks.push(unique.slice(i, i + size).join(""));
-  return chunks;
+/** 重複を除いた文字の並び(空白・改行は除く)。 */
+function uniqueChars(text: string): string {
+  return [...new Set([...text])].filter((c) => c.trim() !== "").join("");
 }
 
 type SatoriFont = { name: string; data: ArrayBuffer; weight: 700 | 900; style: "normal" };
 
+/**
+ * 使う文字だけを含むフォントを、太さごとに1つずつ取る。
+ * 文字を何回かに分けて取り、同じ名前のフォントを複数渡すと、足りない文字の探し方で太さがばらつく(同じ行の文字の太さが違って見える)ため、
+ * 必ず1つにまとめる。台本の上限(約1200字・重複を除けば数百字)なら、Googleは小さな1ファイルで返す。
+ */
 async function loadFonts(allText: string): Promise<SatoriFont[]> {
-  const chunks = chunkChars(allText + "0123456789/:.-→", 140);
-  const jobs: Promise<SatoriFont>[] = [];
-  for (const weight of [700, 900] as const) {
-    for (const chunk of chunks) {
-      jobs.push(loadGoogleFont("Noto Sans JP", weight, chunk).then((data) => ({ name: "Body", data, weight, style: "normal" as const })));
-    }
-  }
-  jobs.push(loadGoogleFont("Dancing Script", 700, BRAND_MAIN + BRAND_SUB).then((data) => ({ name: "Brand", data, weight: 700 as const, style: "normal" as const })));
-  return Promise.all(jobs);
+  const chars = uniqueChars(allText + "0123456789/:.-→");
+  const [body700, body900, brand] = await Promise.all([
+    loadGoogleFont("Noto Sans JP", 700, chars),
+    loadGoogleFont("Noto Sans JP", 900, chars),
+    loadGoogleFont("Dancing Script", 700, BRAND_MAIN + BRAND_SUB),
+  ]);
+  return [
+    { name: "Body", data: body700, weight: 700, style: "normal" },
+    { name: "Body", data: body900, weight: 900, style: "normal" },
+    { name: "Brand", data: brand, weight: 700, style: "normal" },
+  ];
 }
 
 const CHARACTER_OF: Record<Speaker, BalloonCharacter> = { resilient: "hukidasi1", aiko: "hukidasi2" };
@@ -317,13 +321,13 @@ function ComparePage({ slide, n, page, total, images }: { slide: CompareSlide; n
 
 function QaRow({ speaker, label, text, image, fill }: { speaker: Speaker; label: string; text: string; image: string; fill: string }) {
   const left = speaker === "aiko";
-  const fontSize = label === "Q" ? sizeFor([...text].length, [[16, 56], [24, 50], [34, 44]], 40) : sizeFor([...text].length, [[26, 52], [40, 48], [56, 44], [72, 40]], 36);
+  const fontSize = label === "Q" ? sizeFor([...text].length, [[16, 56], [24, 50], [34, 44]], 40) : sizeFor([...text].length, [[24, 50], [36, 46], [52, 42], [68, 38]], 34);
   return (
-    <div style={{ display: "flex", flexDirection: left ? "row" : "row-reverse", alignItems: "center", gap: 30 }}>
-      <Avatar src={image} size={270} />
+    <div style={{ display: "flex", flexDirection: left ? "row" : "row-reverse", alignItems: "center", gap: 22 }}>
+      <Avatar src={image} size={210} />
       <Bubble tail={left ? "left" : "right"} fill={fill}>
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 20, width: "100%", padding: "10px 0" }}>
-          <div style={{ display: "flex", fontFamily: "Brand", fontSize: 76, lineHeight: 1, color: COLOR.accentDark, flexShrink: 0 }}>{label}.</div>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 14, width: "100%", padding: "8px 0" }}>
+          <div style={{ display: "flex", fontFamily: "Brand", fontSize: 60, lineHeight: 1, color: COLOR.accentDark, flexShrink: 0 }}>{label}.</div>
           <Phrases text={text} fontSize={fontSize} lineHeight={1.45} />
         </div>
       </Bubble>
@@ -436,7 +440,7 @@ export async function renderSlides(script: InstagramScript): Promise<Buffer[]> {
     Promise.all(
       script.slides.map((s) =>
         s.type === "qa"
-          ? Promise.all([character("aiko", s.questionEmotion as Emotion, 270), character("resilient", s.answerEmotion as Emotion, 270)])
+          ? Promise.all([character("aiko", s.questionEmotion as Emotion, 210), character("resilient", s.answerEmotion as Emotion, 210)])
           : Promise.all([character(s.speaker, s.emotion as Emotion, 310)])
       )
     ),
