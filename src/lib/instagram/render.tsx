@@ -137,6 +137,7 @@ function Phrases({
   fontSize,
   weight = 700,
   family,
+  scaleX,
   lineHeight = 1.4,
   color,
   highlight,
@@ -148,6 +149,8 @@ function Phrases({
   weight?: 400 | 500 | 700 | 800 | 900;
   /** 文字のフォント(未指定なら、ページ全体のもの) */
   family?: string;
+  /** 横幅の倍率(1より小さいと縦長になる)。折り返しの幅は、倍率で広げて計算する */
+  scaleX?: number;
   lineHeight?: number;
   color?: string;
   highlight?: number;
@@ -166,7 +169,7 @@ function Phrases({
         ]
       : [{ text, marked: false }];
   const phrases = segments.flatMap((s) => (s.text ? splitPhrases(s.text).map((phrase) => ({ phrase, marked: s.marked })) : []));
-  return (
+  const body = (
     <div style={{ display: "flex", flex: 1, flexWrap: "wrap", justifyContent: center ? "center" : "flex-start", fontSize, fontWeight: weight, lineHeight, color, ...(family ? { fontFamily: family } : {}) }}>
       {phrases.map(({ phrase, marked }, i) => (
         <span
@@ -183,6 +186,13 @@ function Phrases({
           {phrase}
         </span>
       ))}
+    </div>
+  );
+  if (!scaleX || scaleX === 1) return body;
+  // 広い幅で折り返してから、横に縮めて、縦長にする
+  return (
+    <div style={{ display: "flex", flex: 1, width: "100%" }}>
+      <div style={{ display: "flex", width: `${100 / scaleX}%`, transform: `scaleX(${scaleX})`, transformOrigin: "left top" }}>{body}</div>
     </div>
   );
 }
@@ -315,7 +325,7 @@ type Images = {
 /** 文字の幅の見積もり(全角は1文字=1em、半角の英数字は約0.6em) */
 function textWidth(text: string, size: number): number {
   let em = 0;
-  for (const ch of text) em += /[\x20-\x7e]/.test(ch) ? 0.6 : 1;
+  for (const ch of text) em += /[\x20-\x7e]/.test(ch) ? 0.68 : 1;
   return em * size;
 }
 
@@ -343,10 +353,12 @@ function countLines(text: string, size: number, width: number): number {
  * 表紙の大見出しの文字の大きさ。2行に収まる最大の大きさ(あまり小さくなるなら、3行に収まる最大の大きさ)にする。
  * 見出しが長くても、下のキャラクターにかからない。
  */
-function fitTitleSize(title: string): number {
-  const width = 940;
+function fitTitleSize(title: string, scaleX = 1): number {
+  // 縦長にするフォントは、折り返しの幅が広がるぶん、文字を大きくできる
+  // 見積もりの誤差(フォントごとの文字幅の違い)で、はみ出して行が増えないよう、少し余裕を見る
+  const width = (940 / scaleX) * 0.95;
   const MIN = 80;
-  const MAX = 168;
+  const MAX = scaleX < 1 ? 210 : 168;
   for (let size = MAX; size >= 100; size -= 4) if (countLines(title, size, width) <= 2) return size;
   for (let size = 124; size >= MIN; size -= 4) if (countLines(title, size, width) <= 3) return size;
   return MIN;
@@ -354,7 +366,7 @@ function fitTitleSize(title: string): number {
 
 function CoverPage({ script, kindLabel, images, total, font }: { script: InstagramScript; kindLabel: string; images: Images; total: number; font: CoverFont }) {
   const { hook } = script;
-  const titleSize = fitTitleSize(hook.title);
+  const titleSize = fitTitleSize(hook.title, font.scaleX);
   const subSize = sizeFor([...hook.sub].length, [[20, 44], [28, 40]], 36);
   return (
     <Frame page={1} total={total} dark>
@@ -362,7 +374,7 @@ function CoverPage({ script, kindLabel, images, total, font }: { script: Instagr
         {/* 誰に向けた話か(無ければ、切り口の名前) */}
         <div style={{ display: "flex", padding: "10px 32px", borderRadius: 9999, background: COLOR.amber, color: COLOR.espresso.bottom, fontSize: 38, fontWeight: 900 }}>{hook.kicker ?? kindLabel}</div>
         <div style={{ display: "flex", width: "100%", marginTop: 38 }}>
-          <Phrases text={hook.title} fontSize={titleSize} weight={font.weight} family="Title" lineHeight={1.25} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
+          <Phrases text={hook.title} fontSize={titleSize} weight={font.weight} family="Title" scaleX={font.scaleX} lineHeight={1.25} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
         </div>
         <div style={{ display: "flex", width: "100%", marginTop: 34 }}>
           <Phrases text={hook.sub} fontSize={subSize} lineHeight={1.4} color={COLOR.amberSoft} />

@@ -12,6 +12,8 @@ export interface CoverFont {
   family: string;
   /** そのフォントにある太さ(satoriは、指定した太さのフォントしか使えない) */
   weight: 400 | 500 | 700 | 800 | 900;
+  /** 横幅の倍率(1より小さいと、文字が縦長になる。未指定は1) */
+  scaleX?: number;
   /** 雰囲気のメモ */
   note: string;
 }
@@ -19,13 +21,16 @@ export interface CoverFont {
 export const COVER_FONTS: CoverFont[] = [
   { id: "noto-sans", label: "ゴシック(標準)", family: "Noto Sans JP", weight: 900, note: "いまの表紙。読みやすく、クセがない" },
   { id: "zen-maru", label: "丸ゴシック", family: "Zen Maru Gothic", weight: 900, note: "角が丸く、やさしく親しみやすい" },
-  { id: "kiwi-maru", label: "手書き風の丸文字", family: "Kiwi Maru", weight: 500, note: "やわらかい手書きの温かさ。細めで落ち着く" },
-  { id: "shippori", label: "明朝(しっとり)", family: "Shippori Mincho B1", weight: 800, note: "上品で、カフェの落ち着いた雰囲気" },
-  { id: "noto-serif", label: "明朝(太字)", family: "Noto Serif JP", weight: 900, note: "太い明朝。力強く、雑誌の見出しのよう" },
-  { id: "zen-antique", label: "アンティーク明朝", family: "Zen Antique", weight: 400, note: "レトロな喫茶店の看板のような趣" },
-  { id: "dela-gothic", label: "極太ゴシック", family: "Dela Gothic One", weight: 400, note: "とても太く、いちばんインパクトが出る" },
-  { id: "mochiy-pop", label: "ポップ体", family: "Mochiy Pop One", weight: 400, note: "ぽってりしたポップな文字。親しみ重視" },
-  { id: "reggae", label: "レゲエ体", family: "Reggae One", weight: 400, note: "角のある力強い太字。個性が強い" },
+  { id: "mplus-rounded", label: "極太の丸ゴシック", family: "M PLUS Rounded 1c", weight: 900, note: "丸ゴシックの中でも太く、幅がやや狭い" },
+  { id: "dela-gothic", label: "極太ゴシック(横幅そのまま)", family: "Dela Gothic One", weight: 400, note: "とても太いが、横に広い" },
+  { id: "dela-tall", label: "極太ゴシック(縦長)", family: "Dela Gothic One", weight: 400, scaleX: 0.78, note: "極太ゴシックを横から細く詰めて、縦長にしたもの" },
+  { id: "dela-semi-tall", label: "極太ゴシック(やや縦長)", family: "Dela Gothic One", weight: 400, scaleX: 0.88, note: "縦長の度合いを控えめにしたもの" },
+  { id: "mochiy-tall", label: "ポップ体(縦長)", family: "Mochiy Pop One", weight: 400, scaleX: 0.84, note: "ぽってりした丸い極太を、縦長に詰めたもの" },
+  { id: "mplus-black", label: "ブラック(コンパクト)", family: "M PLUS 1p", weight: 900, note: "太くて、横幅がコンパクトなゴシック" },
+  { id: "zen-kaku", label: "角ゴシック(太字)", family: "Zen Kaku Gothic New", weight: 900, note: "きりっとした現代的な太字" },
+  { id: "biz-ud", label: "UDゴシック(太字)", family: "BIZ UDPGothic", weight: 700, note: "細身で読みやすい。文字が詰まった印象" },
+  { id: "rocknroll", label: "ロックンロール体", family: "RocknRoll One", weight: 400, note: "背が高く、どっしりしたポップな太字" },
+  { id: "reggae-tall", label: "レゲエ体(縦長)", family: "Reggae One", weight: 400, scaleX: 0.86, note: "角のある力強い太字を、縦長に詰めたもの" },
 ];
 
 export type CoverFontId = string;
