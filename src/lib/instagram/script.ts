@@ -55,12 +55,26 @@ export const qaSlideSchema = z.object({
 export const slideSchema = z.discriminatedUnion("type", [pointSlideSchema, compareSlideSchema, qaSlideSchema]);
 
 export const scriptSchema = z.object({
-  hook: z.object({
-    /** 表紙の大見出し */
-    title: text(26),
-    /** 表紙の小見出し */
-    sub: text(34),
-  }),
+  hook: z
+    .object({
+      /** 表紙の上に出す短い一言(誰に向けた話か・どんな状況か) */
+      kicker: z.string().trim().max(22).optional(),
+      /** 表紙の大見出し(少し強めの言い切り) */
+      title: text(26),
+      /** 表紙の小見出し */
+      sub: text(34),
+      /** 大見出しの中で、色をつけて目立たせる言葉(大見出しの一部分) */
+      highlight: z.string().trim().max(14).optional(),
+      /** 表紙のレジサン・アイコの表情(内容に合わせてAIが選ぶ) */
+      resilientEmotion: emotionSchema.default("happy"),
+      aikoEmotion: emotionSchema.default("surprised"),
+    })
+    // 強調する言葉が大見出しに含まれていない(見出しを編集したあとなど)ときや空のときは、強調なしにする
+    .transform((hook) => ({
+      ...hook,
+      kicker: hook.kicker || undefined,
+      highlight: hook.highlight && hook.highlight.length <= 10 && hook.title.includes(hook.highlight) ? hook.highlight : undefined,
+    })),
   slides: z.array(slideSchema).min(3).max(7),
   cta: z.object({
     /** 最後のスライドで、レジサンが言う一言 */

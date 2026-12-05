@@ -215,8 +215,14 @@ function Editor({ post, onDone, onError }: { post: InstagramPostRow; onDone: () 
       <fieldset className="rounded-lg border border-border bg-surface p-3">
         <legend className="px-1 text-xs font-bold">表紙(スライド1)</legend>
         <div className="flex flex-col gap-2">
+          <TextField label="上の一言(誰に向けた話か)" value={script.hook.kicker ?? ""} max={22} onChange={(v) => setScript({ ...script, hook: { ...script.hook, kicker: v } })} />
           <TextField label="大見出し" value={script.hook.title} max={LIMITS.hookTitle} onChange={(v) => setScript({ ...script, hook: { ...script.hook, title: v } })} />
+          <TextField label="色をつけて目立たせる言葉(大見出しの一部分。空なら強調なし)" value={script.hook.highlight ?? ""} max={14} onChange={(v) => setScript({ ...script, hook: { ...script.hook, highlight: v } })} />
           <TextField label="小見出し" value={script.hook.sub} max={LIMITS.hookSub} onChange={(v) => setScript({ ...script, hook: { ...script.hook, sub: v } })} />
+          <div className="grid gap-2 sm:grid-cols-2">
+            <EmotionSelect label="レジサンの表情" value={script.hook.resilientEmotion} onChange={(v) => setScript({ ...script, hook: { ...script.hook, resilientEmotion: v } })} />
+            <EmotionSelect label="アイコの表情" value={script.hook.aikoEmotion} onChange={(v) => setScript({ ...script, hook: { ...script.hook, aikoEmotion: v } })} />
+          </div>
         </div>
       </fieldset>
       {script.slides.map((slide, i) => (

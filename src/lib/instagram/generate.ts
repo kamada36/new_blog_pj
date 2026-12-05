@@ -15,6 +15,17 @@ const INSTAGRAM_MODEL = DEFAULT_REWRITE_MODEL;
 const BODY_CHARS = 5000;
 const MAX_ATTEMPTS = 2;
 
+/** 表紙の表情の候補(キャラクターごと)。毎回同じ表情にならないよう、呼び出しのたびに、ここからランダムに数個だけAIへ渡す。 */
+const COVER_EMOTION_POOL = {
+  resilient: ["normal", "happy", "wink", "worried", "surprised", "exasperated", "blank"],
+  aiko: ["normal", "happy", "worried", "surprised", "sad", "blank", "wink", "crying"],
+} as const;
+const COVER_EMOTION_CHOICES = 3;
+
+function pickRandom<T>(items: readonly T[], count: number): T[] {
+  return [...items].sort(() => Math.random() - 0.5).slice(0, count);
+}
+
 export interface InstagramArticleSource {
   title: string;
   metaDescription: string;
@@ -59,7 +70,13 @@ function buildPrompts(article: InstagramArticleSource, variant: number, retryNot
 - スライドの文字は、スマホで一目で読める短さにする。説明しすぎず、詳しいことは記事に任せる。見出し・箇条書き・NG/OKの例は体言止めでよい
 - キャラクターのセリフ(line・question・answer・cta.line)は、必ず、文として言い切る(「〜ですよ」「〜ですね」「〜でしょうか」など)。「〜も」「〜の懸念」のように、途中で終わる形や名詞だけで終えない。長くなりそうなら、内容を絞って短い1文にする
 - スライドの文字に、絵文字・ハッシュタグ・URL・「」以外の装飾記号(*、#、- など)・改行は入れない。ASCIIのカンマ(,)は使わず、読点(、)を使う
-- 表紙の大見出し(hook.title)は、最初の1枚で指を止めさせるもの。16文字前後を目安に、数字・問いかけ・意外性のどれかを使って、記事の核心を一言で言う。小見出し(hook.sub)は20文字前後で、誰のどんな悩みに効くかを補う
+【表紙(hook)の条件】表紙は、フィードで指を止めさせる1枚。記事の内容をふまえつつ、少しだけ強め・極端な言い切りにして、目を引く。
+- title(大見出し): 10〜16文字(17文字以上にしない。短いほど大きく、強く見える)。記事の主張を、一段強い断言・逆説・数字・問いかけにする(例: 「経験ゼロは、思い込みだった」「学歴より、手を動かした人が勝つ」「内定が早い会社ほど、危ない?」)。ただし、記事が言っていないこと(結果の保証、記事に無い数字、特定の人や会社への断定・攻撃)は言わない。煽るだけで中身の無い見出しにしない。落ち着いたカフェの雰囲気に合う、静かな自信のある言い方にする(「!」の連発や、「絶対」「必ず」は使わない)
+- title は、文法的に自然な日本語にする(動詞の言い切りに直接「は」を付けた「奪われるは誤解」のような形は避け、「奪われるのは誤解」「奪われるという誤解」など、助詞をととのえて言い切る)。highlight は、見出しの中で一番伝えたい中身(数字・名詞・結論)にし、「〜のは」のような助詞だけの部分は選ばない
+- highlight(強調する言葉): titleの中で、最も目を引く言葉(数字・キーワード)を、titleの一部分としてそのまま抜き出す(3〜8文字。10文字を超える長さや、titleに含まれない言葉は不可)
+- kicker(表紙の上の一言): 14文字前後。この記事の読者が誰か・どんな状況かを、記事に合わせて書く。毎回同じ言葉(「製造業からIT転職へ」など)にしない。例: 「30代・未経験の方へ」「面接で迷ったら」「AI時代の働き方」
+- sub(小見出し): 20文字前後。titleを補い、読むと何がわかるかを伝える
+- resilientEmotion・aikoEmotion: 表紙に並ぶレジサンとアイコの表情。【表紙の表情の候補】として渡された、それぞれの候補の中から、titleの気持ちに最も合うものを1つずつ選ぶ(候補に無い表情は選ばない)
 - 表情(emotion)は、セリフの気持ちに合うものを選ぶ。使える値: ${EMOTION_GUIDE}。同じ表情を続けすぎない
 - 最後のスライドは自動で付く。cta.line には、そこでレジサンが言う、読者への背中を押す一言(24文字前後)を入れる
 【切り口】パターン${spec.variant}「${spec.label}」: ${spec.brief}
@@ -71,7 +88,7 @@ ${slideSpec(variant)}
 - hashtags は3〜5個。記事の主題に合うものを、先頭の「#」付きで。大きすぎる一般タグ(#仕事 など)だけにせず、「#未経験転職」「#IT転職」のような、読者が探す言葉を入れる
 【出力形式(厳守)】
 次のJSONだけを出力する。前置き・説明・コードフェンスは付けない。
-{"hook":{"title":"...","sub":"..."},"slides":[...],"cta":{"line":"..."},"caption":"...","hashtags":["#...","#..."]}`;
+{"hook":{"kicker":"...","title":"...","highlight":"...","sub":"...","resilientEmotion":"(表情の値)","aikoEmotion":"(表情の値)"},"slides":[...],"cta":{"line":"..."},"caption":"...","hashtags":["#...","#..."]}`;
 
   const headings = extractHeadings(article.contentMarkdown)
     .filter((h) => h.level === 2)
@@ -86,6 +103,8 @@ ${slideSpec(variant)}
     article.metaDescription || article.excerpt ? `【記事の説明】\n${article.metaDescription || article.excerpt}` : "",
     headings ? `【見出し】\n${headings}` : "",
     `【本文(冒頭)】\n${body}`,
+    `【表紙の表情の候補】レジサン: ${pickRandom(COVER_EMOTION_POOL.resilient, COVER_EMOTION_CHOICES).join(" / ")}
+アイコ: ${pickRandom(COVER_EMOTION_POOL.aiko, COVER_EMOTION_CHOICES).join(" / ")}`,
     retryNote ?? "",
   ]
     .filter(Boolean)

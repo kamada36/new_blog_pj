@@ -26,6 +26,10 @@ const COLOR = {
   accentDark: "#99631f",
   accentSoft: "#f5e1cc",
   coffee: "#6b4226",
+  // 表紙の、エスプレッソ色の地と、琥珀色の差し色
+  espresso: { top: "#4a2e1f", bottom: "#291811" },
+  amber: "#f0bd83",
+  amberSoft: "#e8cfae",
   ng: { bg: "#f6e1db", line: "#dcaea3", badge: "#b5564a" },
   ok: { bg: "#e6eed7", line: "#b3c78f", badge: "#5f8a3c" },
 };
@@ -124,11 +128,51 @@ function splitPhrases(text: string): string[] {
  * 文字を、文節(BudouX)のまとまりごとに折り返して描く。satoriは文字の途中でも折り返すため、「IT転|職」のような不自然な改行を防ぐ。
  * highlight を渡すと、文字の下に蛍光ペン風の帯を引く(折り返した行ごとに引かれる)。
  */
-function Phrases({ text, fontSize, weight = 700, lineHeight = 1.4, color, highlight, center }: { text: string; fontSize: number; weight?: 700 | 900; lineHeight?: number; color?: string; highlight?: number; center?: boolean }) {
+function Phrases({
+  text,
+  fontSize,
+  weight = 700,
+  lineHeight = 1.4,
+  color,
+  highlight,
+  center,
+  mark,
+}: {
+  text: string;
+  fontSize: number;
+  weight?: 700 | 900;
+  lineHeight?: number;
+  color?: string;
+  highlight?: number;
+  center?: boolean;
+  /** 文字の中の一部分(text に含まれる言葉)を、色と蛍光ペン風の帯で目立たせる */
+  mark?: { text?: string; color: string; band: string };
+}) {
+  // mark の部分を境に3つに分けて、それぞれ文節に分ける(強調の部分の途中でも、文節の区切りで折り返せる)
+  const at = mark?.text ? text.indexOf(mark.text) : -1;
+  const segments =
+    mark && mark.text && at >= 0
+      ? [
+          { text: text.slice(0, at), marked: false },
+          { text: mark.text, marked: true },
+          { text: text.slice(at + mark.text.length), marked: false },
+        ]
+      : [{ text, marked: false }];
+  const phrases = segments.flatMap((s) => (s.text ? splitPhrases(s.text).map((phrase) => ({ phrase, marked: s.marked })) : []));
   return (
     <div style={{ display: "flex", flex: 1, flexWrap: "wrap", justifyContent: center ? "center" : "flex-start", fontSize, fontWeight: weight, lineHeight, color }}>
-      {splitPhrases(text).map((phrase, i) => (
-        <span key={i} style={{ display: "flex", ...(highlight ? { background: `linear-gradient(transparent ${highlight}%, ${COLOR.accentSoft} ${highlight}%)` } : {}) }}>
+      {phrases.map(({ phrase, marked }, i) => (
+        <span
+          key={i}
+          style={{
+            display: "flex",
+            ...(marked && mark
+              ? { color: mark.color, background: `linear-gradient(transparent 70%, ${mark.band} 70%)` }
+              : highlight
+                ? { background: `linear-gradient(transparent ${highlight}%, ${COLOR.accentSoft} ${highlight}%)` }
+                : {}),
+          }}
+        >
           {phrase}
         </span>
       ))}
@@ -147,20 +191,41 @@ function Avatar({ src, size }: { src: string; size: number }) {
   );
 }
 
-function Frame({ page, total, children }: { page: number; total: number; children: ReactNode }) {
+function Frame({ page, total, children, dark }: { page: number; total: number; children: ReactNode; dark?: boolean }) {
   return (
-    <div style={{ width: SLIDE_WIDTH, height: SLIDE_HEIGHT, display: "flex", position: "relative", overflow: "hidden", background: COLOR.base, fontFamily: "Body", color: COLOR.foreground }}>
-      {/* 地のかざり(コーヒーの輪のような円) */}
-      <div style={{ position: "absolute", left: 640, top: -230, width: 760, height: 760, borderRadius: 9999, background: COLOR.accentSoft, opacity: 0.7, display: "flex" }} />
-      <div style={{ position: "absolute", left: -260, top: 900, width: 700, height: 700, borderRadius: 9999, background: COLOR.accentSoft, opacity: 0.55, display: "flex" }} />
+    <div
+      style={{
+        width: SLIDE_WIDTH,
+        height: SLIDE_HEIGHT,
+        display: "flex",
+        position: "relative",
+        overflow: "hidden",
+        background: dark ? `linear-gradient(160deg, ${COLOR.espresso.top} 0%, ${COLOR.espresso.bottom} 100%)` : COLOR.base,
+        fontFamily: "Body",
+        color: dark ? COLOR.base : COLOR.foreground,
+      }}
+    >
+      {/* 地のかざり(コーヒーカップの跡のような円) */}
+      {dark ? (
+        <>
+          <div style={{ position: "absolute", left: 600, top: -260, width: 820, height: 820, borderRadius: 9999, background: COLOR.amber, opacity: 0.1, display: "flex" }} />
+          <div style={{ position: "absolute", left: 640, top: -220, width: 740, height: 740, borderRadius: 9999, border: `4px solid ${COLOR.amber}`, opacity: 0.22, display: "flex" }} />
+          <div style={{ position: "absolute", left: -240, top: 640, width: 640, height: 640, borderRadius: 9999, border: `4px solid ${COLOR.amber}`, opacity: 0.14, display: "flex" }} />
+        </>
+      ) : (
+        <>
+          <div style={{ position: "absolute", left: 640, top: -230, width: 760, height: 760, borderRadius: 9999, background: COLOR.accentSoft, opacity: 0.7, display: "flex" }} />
+          <div style={{ position: "absolute", left: -260, top: 900, width: 700, height: 700, borderRadius: 9999, background: COLOR.accentSoft, opacity: 0.55, display: "flex" }} />
+        </>
+      )}
       {children}
       {/* ヘッダー: サイト名とページ番号 */}
       <div style={{ position: "absolute", left: PAD, top: 50, right: PAD, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, fontFamily: "Brand", fontSize: 44, lineHeight: 1 }}>
-          <span style={{ color: COLOR.foreground }}>{BRAND_MAIN}</span>
-          <span style={{ color: COLOR.accentDark }}>{BRAND_SUB}</span>
+          <span style={{ color: dark ? COLOR.base : COLOR.foreground }}>{BRAND_MAIN}</span>
+          <span style={{ color: dark ? COLOR.amber : COLOR.accentDark }}>{BRAND_SUB}</span>
         </div>
-        <div style={{ display: "flex", fontSize: 30, fontWeight: 700, color: COLOR.muted }}>
+        <div style={{ display: "flex", fontSize: 30, fontWeight: 700, color: dark ? COLOR.amberSoft : COLOR.muted }}>
           {page} / {total}
         </div>
       </div>
@@ -240,30 +305,72 @@ type Images = {
   slide: string[][];
 };
 
+/** 文字の幅の見積もり(全角は1文字=1em、半角の英数字は約0.6em) */
+function textWidth(text: string, size: number): number {
+  let em = 0;
+  for (const ch of text) em += /[\x20-\x7e]/.test(ch) ? 0.6 : 1;
+  return em * size;
+}
+
+/** 文節ごとに折り返したとき、何行になるか(satoriと同じく、行に入らなくなったら次の行へ)。 */
+function countLines(text: string, size: number, width: number): number {
+  let lines = 1;
+  let used = 0;
+  for (const phrase of splitPhrases(text)) {
+    const w = textWidth(phrase, size);
+    if (used > 0 && used + w > width) {
+      lines++;
+      used = 0;
+    }
+    used += w;
+    // 1つの文節が1行に収まらないときは、文字の途中で折り返される
+    while (used > width) {
+      lines++;
+      used -= width;
+    }
+  }
+  return lines;
+}
+
+/**
+ * 表紙の大見出しの文字の大きさ。2行に収まる最大の大きさ(あまり小さくなるなら、3行に収まる最大の大きさ)にする。
+ * 見出しが長くても、下のキャラクターにかからない。
+ */
+function fitTitleSize(title: string): number {
+  const width = 940;
+  const MIN = 80;
+  const MAX = 168;
+  for (let size = MAX; size >= 108; size -= 4) if (countLines(title, size, width) <= 2) return size;
+  for (let size = 124; size >= MIN; size -= 4) if (countLines(title, size, width) <= 3) return size;
+  return MIN;
+}
+
 function CoverPage({ script, kindLabel, images, total }: { script: InstagramScript; kindLabel: string; images: Images; total: number }) {
-  const titleSize = sizeFor([...script.hook.title].length, [[8, 150], [12, 124], [16, 104], [20, 90]], 76);
-  const subSize = sizeFor([...script.hook.sub].length, [[18, 44], [26, 38]], 34);
+  const { hook } = script;
+  const titleSize = fitTitleSize(hook.title);
+  const subSize = sizeFor([...hook.sub].length, [[20, 44], [28, 40]], 36);
   return (
-    <Frame page={1} total={total}>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: 170, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
-        <div style={{ display: "flex", padding: "10px 30px", borderRadius: 9999, background: COLOR.coffee, color: COLOR.surface, fontSize: 32, fontWeight: 700 }}>{kindLabel}</div>
-        <div style={{ display: "flex", width: "100%", marginTop: 40 }}>
-          <Phrases text={script.hook.title} fontSize={titleSize} weight={900} lineHeight={1.25} highlight={66} />
+    <Frame page={1} total={total} dark>
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: 168, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+        {/* 誰に向けた話か(無ければ、切り口の名前) */}
+        <div style={{ display: "flex", padding: "10px 32px", borderRadius: 9999, background: COLOR.amber, color: COLOR.espresso.bottom, fontSize: 38, fontWeight: 900 }}>{hook.kicker ?? kindLabel}</div>
+        <div style={{ display: "flex", width: "100%", marginTop: 38 }}>
+          <Phrases text={hook.title} fontSize={titleSize} weight={900} lineHeight={1.25} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
         </div>
-        <div style={{ display: "flex", width: "100%", marginTop: 40 }}>
-          <Phrases text={script.hook.sub} fontSize={subSize} lineHeight={1.4} color={COLOR.accentDark} />
+        <div style={{ display: "flex", width: "100%", marginTop: 34 }}>
+          <Phrases text={hook.sub} fontSize={subSize} lineHeight={1.4} color={COLOR.amberSoft} />
         </div>
       </div>
-      {/* 机のように見える帯と、並んだキャラクター */}
-      <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 150, background: COLOR.coffee, display: "flex" }} />
-      <div style={{ position: "absolute", left: 100, bottom: 120, display: "flex" }}>
-        <Avatar src={images.coverResilient} size={400} />
+      {/* カフェのカウンターのような帯の上に、2人が並ぶ */}
+      <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 128, background: COLOR.base, display: "flex" }} />
+      <div style={{ position: "absolute", left: 96, bottom: 104, display: "flex" }}>
+        <Avatar src={images.coverResilient} size={390} />
       </div>
-      <div style={{ position: "absolute", right: 100, bottom: 120, display: "flex" }}>
-        <Avatar src={images.coverAiko} size={400} />
+      <div style={{ position: "absolute", right: 96, bottom: 104, display: "flex" }}>
+        <Avatar src={images.coverAiko} size={390} />
       </div>
-      <div style={{ position: "absolute", left: 0, right: 0, bottom: 52, display: "flex", justifyContent: "center", fontSize: 34, fontWeight: 700, color: COLOR.accentSoft }}>
-        スワイプして続きを見る →
+      <div style={{ position: "absolute", left: 0, right: 0, bottom: 34, display: "flex", justifyContent: "center", fontSize: 36, fontWeight: 900, color: COLOR.coffee }}>
+        {hook.kicker ? `${kindLabel}  |  ` : ""}スワイプして続きを見る →
       </div>
     </Frame>
   );
@@ -271,16 +378,33 @@ function CoverPage({ script, kindLabel, images, total }: { script: InstagramScri
 
 function PointPage({ slide, n, page, total, images }: { slide: PointSlide; n: number; page: number; total: number; images: string[] }) {
   const longest = Math.max(...slide.bullets.map((b) => [...b].length));
-  const bulletSize = sizeFor(longest, [[14, 52], [20, 46], [26, 42]], 38);
+  // 項目が2つのときは、余白が目立たないよう、文字を大きく・カードを高くして、空いた場所いっぱいに広げる
+  const two = slide.bullets.length <= 2;
+  const bulletSize = sizeFor(longest, two ? [[12, 62], [18, 56], [24, 50], [30, 46]] : [[14, 52], [20, 46], [26, 42]], two ? 42 : 38);
   return (
     <Frame page={page} total={total}>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: 150, display: "flex", flexDirection: "column", gap: 44 }}>
+      {/* 見出しの下から、キャラクターの段の手前まで。項目のカードが、この高さを均等に分ける */}
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: 150, bottom: 410, display: "flex", flexDirection: "column", gap: 40 }}>
         <Heading n={n} text={slide.heading} />
-        <div style={{ display: "flex", flexDirection: "column", gap: 26 }}>
+        <div style={{ display: "flex", flex: 1, flexDirection: "column", justifyContent: "center", gap: two ? 32 : 26 }}>
           {slide.bullets.map((bullet, i) => (
-            <div key={i} style={{ display: "flex", alignItems: "center", gap: 24, padding: "34px 38px", background: COLOR.surface, border: `4px solid ${COLOR.border}`, borderRadius: 32, boxShadow: "0 6px 18px rgba(46, 34, 32, 0.06)" }}>
-              <div style={{ display: "flex", width: 26, height: 26, borderRadius: 9999, background: COLOR.accent, flexShrink: 0 }} />
-              <Phrases text={bullet} fontSize={bulletSize} />
+            <div
+              key={i}
+              style={{
+                display: "flex",
+                flex: 1,
+                maxHeight: two ? 270 : 200,
+                alignItems: "center",
+                gap: 28,
+                padding: two ? "30px 44px" : "28px 38px",
+                background: COLOR.surface,
+                border: `4px solid ${COLOR.border}`,
+                borderRadius: 36,
+                boxShadow: "0 6px 18px rgba(46, 34, 32, 0.06)",
+              }}
+            >
+              <div style={{ display: "flex", width: two ? 34 : 26, height: two ? 34 : 26, borderRadius: 9999, background: COLOR.accent, flexShrink: 0 }} />
+              <Phrases text={bullet} fontSize={bulletSize} lineHeight={1.35} />
             </div>
           ))}
         </div>
@@ -387,8 +511,9 @@ function allText(script: InstagramScript): string {
   const parts: string[] = [
     script.hook.title,
     script.hook.sub,
+    script.hook.kicker ?? "",
     script.cta.line,
-    "要点まとめNG → OKQ & A",
+    "要点まとめNG → OKQ & A |",
     "スワイプして続きを見る",
     "続きはブログでプロフィールのリンクからフォロー・保存もおねがいします",
     "アイコの素朴な疑問",
@@ -433,8 +558,8 @@ export async function renderSlides(script: InstagramScript): Promise<Buffer[]> {
   };
 
   const [coverResilient, coverAiko, ctaResilient, ctaAiko, slideImages] = await Promise.all([
-    character("resilient", "happy", 400),
-    character("aiko", "surprised", 400),
+    character("resilient", script.hook.resilientEmotion as Emotion, 390),
+    character("aiko", script.hook.aikoEmotion as Emotion, 390),
     character("resilient", "wink", 400),
     character("aiko", "happy", 400),
     Promise.all(
