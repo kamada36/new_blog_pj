@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { EMOTIONS } from "@/lib/ai/emotions";
 import { CAPTION_MAX_CHARS, countChars, IG_STATUS_LABELS, igVariantLabel, isIgStatus, type IgStatus } from "@/lib/instagram/format";
-import { SPEAKER_NAMES, SPEAKERS, type InstagramScript, type InstagramSlide, type Speaker } from "@/lib/instagram/script";
+import { type InstagramScript, type InstagramSlide } from "@/lib/instagram/script";
 import {
   approveInstagramAction,
   deleteInstagramAction,
@@ -110,10 +110,12 @@ const LIMITS = {
   hookSub: 34,
   heading: 22,
   bullet: 34,
-  line: 46,
+  aikoLine: 34,
+  resilientLine: 46,
+  recap: 30,
   ng: 48,
   question: 46,
-  answer: 84,
+  answer: 76,
   cta: 40,
 };
 
@@ -140,7 +142,7 @@ function SlideEditor({ index, slide, onChange }: { index: number; slide: Instagr
               </button>
             )}
           </div>
-          <SpeakerLine slide={slide} onChange={onChange} />
+          <DialogueFields slide={slide} onChange={onChange} />
         </div>
       </fieldset>
     );
@@ -153,7 +155,7 @@ function SlideEditor({ index, slide, onChange }: { index: number; slide: Instagr
           <TextField label="テーマ" value={slide.heading} max={LIMITS.heading} onChange={(v) => onChange({ ...slide, heading: v })} />
           <TextField label="NGの例" value={slide.ng} max={LIMITS.ng} onChange={(v) => onChange({ ...slide, ng: v })} multiline />
           <TextField label="OKの例" value={slide.ok} max={LIMITS.ng} onChange={(v) => onChange({ ...slide, ok: v })} multiline />
-          <SpeakerLine slide={slide} onChange={onChange} />
+          <DialogueFields slide={slide} onChange={onChange} />
         </div>
       </fieldset>
     );
@@ -171,22 +173,14 @@ function SlideEditor({ index, slide, onChange }: { index: number; slide: Instagr
   );
 }
 
-/** 要点・NG→OK のスライドの、キャラクターの一言(誰が・どの表情で・何を言うか) */
-function SpeakerLine({ slide, onChange }: { slide: Extract<InstagramSlide, { type: "point" | "compare" }>; onChange: (next: InstagramSlide) => void }) {
+/** 要点・NG→OK のスライドの掛け合い: アイコの一言(疑問・本音)→ レジサンの一言(整理・判断基準・次の一歩) */
+function DialogueFields({ slide, onChange }: { slide: Extract<InstagramSlide, { type: "point" | "compare" }>; onChange: (next: InstagramSlide) => void }) {
   return (
-    <div className="grid gap-2 sm:grid-cols-[8rem_8rem_1fr]">
-      <label className="block text-xs">
-        <span className="font-semibold">話す人</span>
-        <select value={slide.speaker} onChange={(e) => onChange({ ...slide, speaker: e.target.value as Speaker })} className={`${INPUT} mt-1`}>
-          {SPEAKERS.map((s) => (
-            <option key={s} value={s}>
-              {SPEAKER_NAMES[s]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <EmotionSelect label="表情" value={slide.emotion} onChange={(v) => onChange({ ...slide, emotion: v })} />
-      <TextField label="一言" value={slide.line} max={LIMITS.line} onChange={(v) => onChange({ ...slide, line: v })} />
+    <div className="grid gap-2 sm:grid-cols-[8rem_1fr]">
+      <EmotionSelect label="アイコの表情" value={slide.aiko.emotion} onChange={(v) => onChange({ ...slide, aiko: { ...slide.aiko, emotion: v } })} />
+      <TextField label="アイコの一言(疑問・本音)" value={slide.aiko.line} max={LIMITS.aikoLine} onChange={(v) => onChange({ ...slide, aiko: { ...slide.aiko, line: v } })} />
+      <EmotionSelect label="レジサンの表情" value={slide.resilient.emotion} onChange={(v) => onChange({ ...slide, resilient: { ...slide.resilient, emotion: v } })} />
+      <TextField label="レジサンの一言(判断基準・次の一歩)" value={slide.resilient.line} max={LIMITS.resilientLine} onChange={(v) => onChange({ ...slide, resilient: { ...slide.resilient, line: v } })} />
     </div>
   );
 }
@@ -232,7 +226,12 @@ function Editor({ post, onDone, onError }: { post: InstagramPostRow; onDone: () 
       ))}
       <fieldset className="rounded-lg border border-border bg-surface p-3">
         <legend className="px-1 text-xs font-bold">最後のスライド</legend>
-        <TextField label="レジサンの一言" value={script.cta.line} max={LIMITS.cta} onChange={(v) => setScript({ ...script, cta: { line: v } })} />
+        <div className="flex flex-col gap-2">
+          {(script.cta.recap ?? []).map((item, i) => (
+            <TextField key={i} label={`まとめ${i + 1}(本編の要点の振り返り)`} value={item} max={LIMITS.recap} onChange={(v) => setScript({ ...script, cta: { ...script.cta, recap: (script.cta.recap ?? []).map((x, j) => (j === i ? v : x)) } })} />
+          ))}
+          <TextField label="レジサンの一言(保存・ブログへの誘い)" value={script.cta.line} max={LIMITS.cta} onChange={(v) => setScript({ ...script, cta: { ...script.cta, line: v } })} />
+        </div>
       </fieldset>
       <label className="block text-xs">
         <span className="flex justify-between font-semibold">

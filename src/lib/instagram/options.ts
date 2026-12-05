@@ -19,24 +19,17 @@ export interface CoverFont {
 }
 
 export const COVER_FONTS: CoverFont[] = [
-  { id: "noto-sans", label: "ゴシック(標準)", family: "Noto Sans JP", weight: 900, note: "いまの表紙。読みやすく、クセがない" },
-  { id: "zen-maru", label: "丸ゴシック", family: "Zen Maru Gothic", weight: 900, note: "角が丸く、やさしく親しみやすい" },
-  { id: "mplus-rounded", label: "極太の丸ゴシック", family: "M PLUS Rounded 1c", weight: 900, note: "丸ゴシックの中でも太く、幅がやや狭い" },
-  { id: "dela-gothic", label: "極太ゴシック(横幅そのまま)", family: "Dela Gothic One", weight: 400, note: "とても太いが、横に広い" },
-  { id: "dela-tall", label: "極太ゴシック(縦長)", family: "Dela Gothic One", weight: 400, scaleX: 0.78, note: "極太ゴシックを横から細く詰めて、縦長にしたもの" },
+  { id: "dela-tall", label: "極太ゴシック(縦長)", family: "Dela Gothic One", weight: 400, scaleX: 0.78, note: "標準。極太ゴシックを横から詰めて、縦長にしたもの。インパクトが強い" },
   { id: "dela-semi-tall", label: "極太ゴシック(やや縦長)", family: "Dela Gothic One", weight: 400, scaleX: 0.88, note: "縦長の度合いを控えめにしたもの" },
-  { id: "mochiy-tall", label: "ポップ体(縦長)", family: "Mochiy Pop One", weight: 400, scaleX: 0.84, note: "ぽってりした丸い極太を、縦長に詰めたもの" },
-  { id: "mplus-black", label: "ブラック(コンパクト)", family: "M PLUS 1p", weight: 900, note: "太くて、横幅がコンパクトなゴシック" },
-  { id: "zen-kaku", label: "角ゴシック(太字)", family: "Zen Kaku Gothic New", weight: 900, note: "きりっとした現代的な太字" },
-  { id: "biz-ud", label: "UDゴシック(太字)", family: "BIZ UDPGothic", weight: 700, note: "細身で読みやすい。文字が詰まった印象" },
-  { id: "rocknroll", label: "ロックンロール体", family: "RocknRoll One", weight: 400, note: "背が高く、どっしりしたポップな太字" },
-  { id: "reggae-tall", label: "レゲエ体(縦長)", family: "Reggae One", weight: 400, scaleX: 0.86, note: "角のある力強い太字を、縦長に詰めたもの" },
+  { id: "mplus-rounded", label: "極太の丸ゴシック", family: "M PLUS Rounded 1c", weight: 900, note: "丸ゴシックの中でも太く、やさしさと力強さが両立する" },
+  { id: "mochiy-tall", label: "ポップ体(縦長)", family: "Mochiy Pop One", weight: 400, scaleX: 0.84, note: "ぽってりした丸みのある極太を、縦長に詰めたもの" },
+  { id: "noto-sans", label: "ゴシック", family: "Noto Sans JP", weight: 900, note: "読みやすく、クセがない(インパクトは控えめ)" },
 ];
 
 export type CoverFontId = string;
 
 /** 表紙の見出しに使う、標準のフォント */
-export const DEFAULT_COVER_FONT: CoverFontId = "noto-sans";
+export const DEFAULT_COVER_FONT: CoverFontId = "dela-tall";
 
 export function getCoverFont(id: string | undefined): CoverFont {
   return COVER_FONTS.find((f) => f.id === id) ?? COVER_FONTS[0];

@@ -251,16 +251,16 @@ function Frame({ page, total, children, dark }: { page: number; total: number; c
 }
 
 /** 吹き出し。しっぽは、キャラクターのいる側(左右)に付く。 */
-function Bubble({ children, tail, fill = COLOR.surface }: { children: ReactNode; tail: "left" | "right"; fill?: string }) {
+function Bubble({ children, tail, fill = COLOR.surface, compact }: { children: ReactNode; tail: "left" | "right"; fill?: string; compact?: boolean }) {
   return (
     <div style={{ display: "flex", flex: 1, position: "relative" }}>
-      <div style={{ display: "flex", flex: 1, alignItems: "center", padding: "30px 38px", background: fill, border: `4px solid ${COLOR.border}`, borderRadius: 40, boxShadow: "0 6px 18px rgba(46, 34, 32, 0.08)" }}>
+      <div style={{ display: "flex", flex: 1, alignItems: "center", padding: compact ? "16px 30px" : "30px 38px", background: fill, border: `4px solid ${COLOR.border}`, borderRadius: compact ? 34 : 40, boxShadow: "0 6px 18px rgba(46, 34, 32, 0.08)" }}>
         {children}
       </div>
       <div
         style={{
           position: "absolute",
-          top: 62,
+          top: compact ? 30 : 62,
           ...(tail === "left" ? { left: -17 } : { right: -17 }),
           width: 30,
           height: 30,
@@ -277,16 +277,25 @@ function Bubble({ children, tail, fill = COLOR.surface }: { children: ReactNode;
   );
 }
 
-/** 画面の下に置く、キャラクター+セリフ。レジサンは左、アイコは右に立つ。 */
-function SayRow({ speaker, image, line, size }: { speaker: Speaker; image: string; line: string; size: number }) {
-  const fontSize = sizeFor([...line].length, [[18, 46], [26, 42], [36, 38]], 34);
-  const left = speaker === "resilient";
+/**
+ * 本編のスライドの下に置く、掛け合い: アイコ(疑問・本音・つまずき)→ レジサン(整理・判断基準・次の一歩)。
+ * アイコは右、レジサンは左に立つ。2人ぶんの高さを、スライドの下の約400pxに収める(文字数の上限は台本のスキーマと、生成のプロンプトで決める)。
+ */
+function Dialogue({ aiko, resilient }: { aiko: { image: string; line: string }; resilient: { image: string; line: string } }) {
+  const aikoSize = sizeFor([...aiko.line].length, [[14, 42], [22, 38]], 34);
+  const resilientSize = sizeFor([...resilient.line].length, [[16, 42], [26, 38], [36, 34]], 31);
   return (
-    <div style={{ position: "absolute", left: PAD, right: PAD, bottom: 56, display: "flex", flexDirection: left ? "row" : "row-reverse", alignItems: "flex-end", gap: 28 }}>
-      <Avatar src={image} size={size} />
-      <div style={{ display: "flex", flex: 1, paddingBottom: 60 }}>
-        <Bubble tail={left ? "left" : "right"}>
-          <Phrases text={line} fontSize={fontSize} />
+    <div style={{ position: "absolute", left: PAD, right: PAD, bottom: 44, display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "flex", flexDirection: "row-reverse", alignItems: "center", gap: 24 }}>
+        <Avatar src={aiko.image} size={176} />
+        <Bubble tail="right" compact>
+          <Phrases text={aiko.line} fontSize={aikoSize} lineHeight={1.35} />
+        </Bubble>
+      </div>
+      <div style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 24 }}>
+        <Avatar src={resilient.image} size={176} />
+        <Bubble tail="left" fill={COLOR.accentSoft} compact>
+          <Phrases text={resilient.line} fontSize={resilientSize} lineHeight={1.35} />
         </Bubble>
       </div>
     </div>
@@ -402,20 +411,20 @@ function PointPage({ slide, n, page, total, images }: { slide: PointSlide; n: nu
   const bulletSize = sizeFor(longest, two ? [[12, 62], [18, 56], [24, 50], [30, 46]] : [[14, 52], [20, 46], [26, 42]], two ? 42 : 38);
   return (
     <Frame page={page} total={total}>
-      {/* 見出しの下から、キャラクターの段の手前まで。項目のカードが、この高さを均等に分ける */}
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: 150, bottom: 410, display: "flex", flexDirection: "column", gap: 40 }}>
+      {/* 見出しの下から、掛け合いの段の手前まで。項目のカードが、この高さを均等に分ける */}
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: 150, bottom: 470, display: "flex", flexDirection: "column", gap: 36 }}>
         <Heading n={n} text={slide.heading} />
-        <div style={{ display: "flex", flex: 1, flexDirection: "column", justifyContent: "center", gap: two ? 32 : 26 }}>
+        <div style={{ display: "flex", flex: 1, flexDirection: "column", justifyContent: "center", gap: two ? 28 : 22 }}>
           {slide.bullets.map((bullet, i) => (
             <div
               key={i}
               style={{
                 display: "flex",
                 flex: 1,
-                maxHeight: two ? 270 : 200,
+                maxHeight: two ? 250 : 190,
                 alignItems: "center",
                 gap: 28,
-                padding: two ? "30px 44px" : "28px 38px",
+                padding: two ? "26px 44px" : "22px 38px",
                 background: COLOR.surface,
                 border: `4px solid ${COLOR.border}`,
                 borderRadius: 36,
@@ -428,7 +437,7 @@ function PointPage({ slide, n, page, total, images }: { slide: PointSlide; n: nu
           ))}
         </div>
       </div>
-      <SayRow speaker={slide.speaker} image={images[0]} line={slide.line} size={310} />
+      <Dialogue aiko={{ image: images[0], line: slide.aiko.line }} resilient={{ image: images[1], line: slide.resilient.line }} />
     </Frame>
   );
 }
@@ -449,15 +458,15 @@ function CompareCard({ kind, text }: { kind: "ng" | "ok"; text: string }) {
 function ComparePage({ slide, n, page, total, images }: { slide: CompareSlide; n: number; page: number; total: number; images: string[] }) {
   return (
     <Frame page={page} total={total}>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: 150, display: "flex", flexDirection: "column", gap: 44 }}>
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: 150, bottom: 470, display: "flex", flexDirection: "column", gap: 36 }}>
         <Heading n={n} text={slide.heading} />
-        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+        <div style={{ display: "flex", flex: 1, flexDirection: "column", justifyContent: "center", gap: 18 }}>
           <CompareCard kind="ng" text={slide.ng} />
-          <div style={{ display: "flex", justifyContent: "center", fontSize: 44, fontWeight: 900, color: COLOR.accentDark }}>↓</div>
+          <div style={{ display: "flex", justifyContent: "center", fontSize: 40, fontWeight: 900, color: COLOR.accentDark }}>↓</div>
           <CompareCard kind="ok" text={slide.ok} />
         </div>
       </div>
-      <SayRow speaker={slide.speaker} image={images[0]} line={slide.line} size={310} />
+      <Dialogue aiko={{ image: images[0], line: slide.aiko.line }} resilient={{ image: images[1], line: slide.resilient.line }} />
     </Frame>
   );
 }
@@ -498,43 +507,62 @@ function CtaPage({ script, page, total, images, socials }: { script: InstagramSc
     { label: "X", handle: socials.x },
     { label: "Threads", handle: socials.threads },
   ].filter((a): a is { label: string; handle: string } => Boolean(a.handle));
-  const lineSize = sizeFor([...script.cta.line].length, [[16, 46], [24, 42]], 36);
-  const ctaAvatar = accounts.length > 0 ? 360 : 400;
+  const recap = script.cta.recap ?? [];
+  const lineSize = sizeFor([...script.cta.line].length, [[16, 44], [24, 40]], 34);
+  const recapSize = sizeFor(Math.max(...recap.map((r) => [...r].length), 0), [[20, 40], [26, 36]], 32);
+  // まとめがあるときは、画面の上から詰めて、キャラクターを小さくする。まとめが無いとき(古い台本)は、従来の配置にする
+  const compact = recap.length > 0;
+  const avatar = compact ? 270 : accounts.length > 0 ? 360 : 400;
   return (
     <Frame page={page} total={total}>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: accounts.length > 0 ? 150 : 190, display: "flex", flexDirection: "column", alignItems: "center" }}>
-        <div style={{ display: "flex", fontSize: 84, fontWeight: 900, lineHeight: 1.25, background: `linear-gradient(transparent 64%, ${COLOR.accentSoft} 64%)` }}>続きはブログで</div>
-        <div style={{ display: "flex", marginTop: accounts.length > 0 ? 26 : 34, padding: "20px 44px", borderRadius: 9999, background: COLOR.accent, color: COLOR.surface, fontSize: 48, fontWeight: 900 }}>プロフィールのリンクから</div>
-        <div style={{ display: "flex", marginTop: accounts.length > 0 ? 18 : 32, fontSize: 40, fontWeight: 700, color: COLOR.muted }}>{SITE_HOST}</div>
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: compact ? 138 : accounts.length > 0 ? 150 : 190, display: "flex", flexDirection: "column", alignItems: "center" }}>
+        {/* 本編の要点の振り返り(あとで見返す・保存したくなる1枚にする) */}
+        {compact && (
+          <div style={{ display: "flex", flexDirection: "column", width: "100%", padding: "24px 36px 26px", gap: 14, background: COLOR.surface, border: `4px solid ${COLOR.border}`, borderRadius: 36, boxShadow: "0 6px 18px rgba(46, 34, 32, 0.06)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <div style={{ display: "flex", padding: "4px 20px", borderRadius: 9999, background: COLOR.coffee, color: COLOR.surface, fontSize: 30, fontWeight: 900 }}>今日のまとめ</div>
+              <div style={{ display: "flex", fontSize: 28, fontWeight: 700, color: COLOR.muted }}>保存して、あとで見返そう</div>
+            </div>
+            {recap.map((item, i) => (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 20 }}>
+                <div style={{ display: "flex", width: 30, height: 30, borderRadius: 9999, background: COLOR.accent, flexShrink: 0 }} />
+                <Phrases text={item} fontSize={recapSize} weight={900} lineHeight={1.3} />
+              </div>
+            ))}
+          </div>
+        )}
+        <div style={{ display: "flex", marginTop: compact ? 26 : 0, fontSize: compact ? 62 : 84, fontWeight: 900, lineHeight: 1.25, background: `linear-gradient(transparent 64%, ${COLOR.accentSoft} 64%)` }}>続きはブログで</div>
+        <div style={{ display: "flex", marginTop: compact ? 10 : accounts.length > 0 ? 26 : 34, padding: compact ? "14px 40px" : "20px 44px", borderRadius: 9999, background: COLOR.accent, color: COLOR.surface, fontSize: compact ? 40 : 48, fontWeight: 900 }}>プロフィールのリンクから</div>
+        <div style={{ display: "flex", marginTop: compact ? 8 : accounts.length > 0 ? 18 : 32, fontSize: compact ? 32 : 40, fontWeight: 700, color: COLOR.muted }}>{SITE_HOST}</div>
         {/* X・Threadsのアカウント名(文字だけ。画像のリンクは押せないため、検索してもらう。他社のロゴは使わない) */}
         {accounts.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginTop: 16, gap: 10 }}>
-            <div style={{ display: "flex", fontSize: 30, fontWeight: 700, color: COLOR.muted }}>ほかのSNSでも発信中</div>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginTop: compact ? 12 : 16, gap: 10 }}>
+            {!compact && <div style={{ display: "flex", fontSize: 30, fontWeight: 700, color: COLOR.muted }}>ほかのSNSでも発信中</div>}
             <div style={{ display: "flex", gap: 18 }}>
               {accounts.map((a) => (
-                <div key={a.label} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 26px 8px 10px", borderRadius: 9999, background: COLOR.surface, border: `3px solid ${COLOR.border}` }}>
-                  <div style={{ display: "flex", padding: "4px 16px", borderRadius: 9999, background: COLOR.coffee, color: COLOR.surface, fontSize: 28, fontWeight: 900 }}>{a.label}</div>
-                  <div style={{ display: "flex", fontSize: 34, fontWeight: 900 }}>{a.handle}</div>
+                <div key={a.label} style={{ display: "flex", alignItems: "center", gap: 12, padding: compact ? "6px 24px 6px 8px" : "8px 26px 8px 10px", borderRadius: 9999, background: COLOR.surface, border: `3px solid ${COLOR.border}` }}>
+                  <div style={{ display: "flex", padding: "4px 16px", borderRadius: 9999, background: COLOR.coffee, color: COLOR.surface, fontSize: 26, fontWeight: 900 }}>{a.label}</div>
+                  <div style={{ display: "flex", fontSize: compact ? 30 : 34, fontWeight: 900 }}>{a.handle}</div>
                 </div>
               ))}
             </div>
           </div>
         )}
       </div>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: accounts.length > 0 ? 672 : 640, display: "flex" }}>
-        <Bubble tail="left">
+      <div style={{ position: "absolute", left: PAD, right: PAD, display: "flex", ...(compact ? { bottom: 396 } : { top: accounts.length > 0 ? 672 : 640 }) }}>
+        <Bubble tail="left" compact={compact}>
           <Phrases text={script.cta.line} fontSize={lineSize} center />
         </Bubble>
       </div>
-      <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 150, background: COLOR.coffee, display: "flex" }} />
-      <div style={{ position: "absolute", left: 100, bottom: 120, display: "flex" }}>
-        <Avatar src={images.ctaResilient} size={ctaAvatar} />
+      <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: compact ? 128 : 150, background: COLOR.coffee, display: "flex" }} />
+      <div style={{ position: "absolute", left: compact ? 150 : 100, bottom: compact ? 88 : 120, display: "flex" }}>
+        <Avatar src={images.ctaResilient} size={avatar} />
       </div>
-      <div style={{ position: "absolute", right: 100, bottom: 120, display: "flex" }}>
-        <Avatar src={images.ctaAiko} size={ctaAvatar} />
+      <div style={{ position: "absolute", right: compact ? 150 : 100, bottom: compact ? 88 : 120, display: "flex" }}>
+        <Avatar src={images.ctaAiko} size={avatar} />
       </div>
-      <div style={{ position: "absolute", left: 0, right: 0, bottom: 52, display: "flex", justifyContent: "center", fontSize: 38, fontWeight: 900, color: COLOR.accentSoft }}>
-        フォロー・保存もおねがいします
+      <div style={{ position: "absolute", left: 0, right: 0, bottom: compact ? 30 : 52, display: "flex", justifyContent: "center", fontSize: compact ? 36 : 38, fontWeight: 900, color: COLOR.accentSoft }}>
+        {compact ? "保存して、あとで見返してね" : "フォロー・保存もおねがいします"}
       </div>
     </Frame>
   );
@@ -551,6 +579,8 @@ function allText(script: InstagramScript, socials: SocialHandles): string {
     script.hook.sub,
     script.hook.kicker ?? "",
     script.cta.line,
+    ...(script.cta.recap ?? []),
+    "今日のまとめ保存して、あとで見返そう保存して、あとで見返してね",
     "要点まとめNG → OKQ & A |",
     "スワイプして続きを見る",
     "続きはブログでプロフィールのリンクからフォロー・保存もおねがいします",
@@ -561,8 +591,8 @@ function allText(script: InstagramScript, socials: SocialHandles): string {
     socials.threads ?? "",
   ];
   for (const s of script.slides) {
-    if (s.type === "point") parts.push(s.heading, ...s.bullets, s.line);
-    else if (s.type === "compare") parts.push(s.heading, s.ng, s.ok, s.line);
+    if (s.type === "point") parts.push(s.heading, ...s.bullets, s.aiko.line, s.resilient.line);
+    else if (s.type === "compare") parts.push(s.heading, s.ng, s.ok, s.aiko.line, s.resilient.line);
     else parts.push(s.question, s.answer);
   }
   return parts.join("");
@@ -608,7 +638,7 @@ export async function renderSlides(script: InstagramScript, options: RenderOptio
       script.slides.map((s) =>
         s.type === "qa"
           ? Promise.all([character("aiko", s.questionEmotion as Emotion, 210), character("resilient", s.answerEmotion as Emotion, 210)])
-          : Promise.all([character(s.speaker, s.emotion as Emotion, 310)])
+          : Promise.all([character("aiko", s.aiko.emotion as Emotion, 176), character("resilient", s.resilient.emotion as Emotion, 176)])
       )
     ),
   ]);

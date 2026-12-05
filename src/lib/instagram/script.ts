@@ -5,7 +5,10 @@ import { EMOTIONS } from "@/lib/ai/emotions";
 // 画面(クライアント)とサーバーの両方から使うため、Node固有APIには依存しない。
 //
 // 文字数の上限は、スライドに収まる量の「ここまで」。プロンプトでは、これより短い目安(*_TARGET)を伝える。
-// キャラクターは固定: レジサン(resilient)が教える側、アイコ(aiko)が学ぶ側。
+// キャラクターは固定の役割:
+//   アイコ(aiko)    = 疑問・本音・つまずきの代弁役(異業種から転職を考える読者の気持ち)
+//   レジサン(resilient) = 整理・実践ガイド役(要点を噛み砕き、失敗を避ける判断基準と次の一歩を示す)
+// 本編のスライドは、アイコの一言 → レジサンの一言、の掛け合いで進む。
 
 export const SPEAKERS = ["resilient", "aiko"] as const;
 export type Speaker = (typeof SPEAKERS)[number];
@@ -23,13 +26,17 @@ function normalizeHashtag(raw: string): string {
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
+/** アイコの一言(疑問・本音・つまずき) */
+export const aikoSaySchema = z.object({ emotion: emotionSchema, line: text(34) });
+/** レジサンの一言(整理・判断基準・次の一歩) */
+export const resilientSaySchema = z.object({ emotion: emotionSchema, line: text(46) });
+
 export const pointSlideSchema = z.object({
   type: z.literal("point"),
   heading: text(22),
   bullets: z.array(text(34)).min(2).max(3),
-  speaker: speakerSchema,
-  emotion: emotionSchema,
-  line: text(46),
+  aiko: aikoSaySchema,
+  resilient: resilientSaySchema,
 });
 
 export const compareSlideSchema = z.object({
@@ -37,9 +44,8 @@ export const compareSlideSchema = z.object({
   heading: text(22),
   ng: text(48),
   ok: text(48),
-  speaker: speakerSchema,
-  emotion: emotionSchema,
-  line: text(46),
+  aiko: aikoSaySchema,
+  resilient: resilientSaySchema,
 });
 
 export const qaSlideSchema = z.object({
@@ -48,7 +54,7 @@ export const qaSlideSchema = z.object({
   question: text(46),
   questionEmotion: emotionSchema,
   /** レジサンの答え */
-  answer: text(84),
+  answer: text(76),
   answerEmotion: emotionSchema,
 });
 
@@ -77,7 +83,9 @@ export const scriptSchema = z.object({
     })),
   slides: z.array(slideSchema).min(3).max(7),
   cta: z.object({
-    /** 最後のスライドで、レジサンが言う一言 */
+    /** 最後のスライドの「まとめ」(本編の要点の、短い振り返り。2〜3個) */
+    recap: z.array(text(30)).min(2).max(3).optional(),
+    /** 最後のスライドで、レジサンが言う一言(保存して見返す・ブログで詳しく、へ誘う) */
     line: text(40),
   }),
   /** キャプションの本文(ハッシュタグは含めない) */
