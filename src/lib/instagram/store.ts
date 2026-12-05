@@ -5,6 +5,7 @@ import { deleteFileFromR2, getPublicUrl, putObjectToR2 } from "@/lib/r2";
 import { generateInstagramScript, type InstagramArticleSource } from "./generate";
 import { CAPTION_MAX_CHARS, countChars, IG_VARIANT_NUMBERS, normalizeCaption, type IgStatus } from "./format";
 import { scriptRenderHash } from "./hash";
+import { defaultRenderOptions, type RenderOptions } from "./options";
 import { pickNextSlots } from "./schedule";
 import { buildCaption, parseScript, scriptSchema, type InstagramScript } from "./script";
 import { getInstagramSettings } from "./settings";
@@ -105,12 +106,23 @@ export async function listArticleOptions(): Promise<{ id: string; title: string;
 
 // ─── 台本の作成・画像の描画 ───────────────────────────────────────────────
 
+const AUTHOR_SELECT = { select: { snsX: true, snsThreads: true } } as const;
+
+/** 記事の筆者のプロフィール(XとThreadsのリンク)から、画像の見た目の設定を作る。 */
+export function renderOptionsFor(author: { snsX: string | null; snsThreads: string | null }): RenderOptions {
+  return defaultRenderOptions(author);
+}
+
 /** 描いた画像をR2へ保存し、投稿に記録する。以前の画像は(残っていれば)消す。 */
 async function renderAndSave(postId: string, script: InstagramScript): Promise<void> {
+  const owner = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { article: { select: { author: AUTHOR_SELECT } } } });
+  if (!owner) throw new Error("投稿が見つかりませんでした。");
+  const options = renderOptionsFor(owner.article.author);
+
   // 画像処理のライブラリは大きいので、実際に描くときだけ読み込む
   const { renderSlides } = await import("./render");
-  const hash = scriptRenderHash(script);
-  const images = await renderSlides(script);
+  const hash = scriptRenderHash(script, options);
+  const images = await renderSlides(script, options);
 
   const keys: string[] = [];
   try {
@@ -247,7 +259,7 @@ export async function approvePosts(ids: string[]): Promise<ApproveResult> {
   const posts = await prisma.instagramPost.findMany({
     where: { id: { in: ids } },
     orderBy: { createdAt: "asc" },
-    select: { id: true, status: true, script: true, slideUrls: true, renderHash: true, caption: true },
+    select: { id: true, status: true, script: true, slideUrls: true, renderHash: true, caption: true, article: { select: { author: AUTHOR_SELECT } } },
   });
 
   const rejected: ApproveResult["rejected"] = [];
@@ -256,7 +268,7 @@ export async function approvePosts(ids: string[]): Promise<ApproveResult> {
     const script = parseScript(post.script);
     const urls = stringList(post.slideUrls);
     if (post.status !== "draft" && post.status !== "skipped") rejected.push({ id: post.id, reason: "承認待ち・スキップの投稿だけ、承認できます。" });
-    else if (!script || urls.length < 2 || post.renderHash !== scriptRenderHash(script)) rejected.push({ id: post.id, reason: "画像が最新ではありません。「画像を作り直す」を実行してください。" });
+    else if (!script || urls.length < 2 || post.renderHash !== scriptRenderHash(script, renderOptionsFor(post.article.author))) rejected.push({ id: post.id, reason: "画像が最新ではありません。「画像を作り直す」を実行してください。" });
     else if (countChars(post.caption) > CAPTION_MAX_CHARS) rejected.push({ id: post.id, reason: `キャプションが${CAPTION_MAX_CHARS}文字を超えています。` });
     else ok.push(post.id);
   }

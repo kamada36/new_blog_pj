@@ -5,6 +5,7 @@ import { loadDefaultJapaneseParser } from "budoux";
 import { resolveEmotionImageUrl, type BalloonCharacter, type Emotion } from "@/lib/ai/emotions";
 import { withJfifHeader } from "@/lib/ogp/render";
 import { SLIDE_HEIGHT, SLIDE_WIDTH } from "./format";
+import { getCoverFont, type CoverFont, type RenderOptions, type SocialHandles } from "./options";
 import type { CompareSlide, InstagramScript, PointSlide, QaSlide, Speaker } from "./script";
 
 /**
@@ -65,24 +66,27 @@ function uniqueChars(text: string): string {
   return [...new Set([...text])].filter((c) => c.trim() !== "").join("");
 }
 
-type SatoriFont = { name: string; data: ArrayBuffer; weight: 700 | 900; style: "normal" };
+type SatoriFont = { name: string; data: ArrayBuffer; weight: 400 | 500 | 700 | 800 | 900; style: "normal" };
 
 /**
  * 使う文字だけを含むフォントを、太さごとに1つずつ取る。
  * 文字を何回かに分けて取り、同じ名前のフォントを複数渡すと、足りない文字の探し方で太さがばらつく(同じ行の文字の太さが違って見える)ため、
  * 必ず1つにまとめる。台本の上限(約1200字・重複を除けば数百字)なら、Googleは小さな1ファイルで返す。
  */
-async function loadFonts(allText: string): Promise<SatoriFont[]> {
-  const chars = uniqueChars(allText + "0123456789/:.-→");
-  const [body700, body900, brand] = await Promise.all([
+async function loadFonts(allText: string, title: { text: string; font: CoverFont }): Promise<SatoriFont[]> {
+  const chars = uniqueChars(allText + "0123456789/:.-→@_");
+  const [body700, body900, brand, titleFont] = await Promise.all([
     loadGoogleFont("Noto Sans JP", 700, chars),
     loadGoogleFont("Noto Sans JP", 900, chars),
     loadGoogleFont("Dancing Script", 700, BRAND_MAIN + BRAND_SUB),
+    // 表紙の見出しだけ、選んだフォントで描く(見出しに使う文字だけを含む、小さなフォント)
+    loadGoogleFont(title.font.family, title.font.weight, uniqueChars(title.text)),
   ]);
   return [
     { name: "Body", data: body700, weight: 700, style: "normal" },
     { name: "Body", data: body900, weight: 900, style: "normal" },
     { name: "Brand", data: brand, weight: 700, style: "normal" },
+    { name: "Title", data: titleFont, weight: title.font.weight, style: "normal" },
   ];
 }
 
@@ -132,6 +136,7 @@ function Phrases({
   text,
   fontSize,
   weight = 700,
+  family,
   lineHeight = 1.4,
   color,
   highlight,
@@ -140,7 +145,9 @@ function Phrases({
 }: {
   text: string;
   fontSize: number;
-  weight?: 700 | 900;
+  weight?: 400 | 500 | 700 | 800 | 900;
+  /** 文字のフォント(未指定なら、ページ全体のもの) */
+  family?: string;
   lineHeight?: number;
   color?: string;
   highlight?: number;
@@ -160,7 +167,7 @@ function Phrases({
       : [{ text, marked: false }];
   const phrases = segments.flatMap((s) => (s.text ? splitPhrases(s.text).map((phrase) => ({ phrase, marked: s.marked })) : []));
   return (
-    <div style={{ display: "flex", flex: 1, flexWrap: "wrap", justifyContent: center ? "center" : "flex-start", fontSize, fontWeight: weight, lineHeight, color }}>
+    <div style={{ display: "flex", flex: 1, flexWrap: "wrap", justifyContent: center ? "center" : "flex-start", fontSize, fontWeight: weight, lineHeight, color, ...(family ? { fontFamily: family } : {}) }}>
       {phrases.map(({ phrase, marked }, i) => (
         <span
           key={i}
@@ -340,12 +347,12 @@ function fitTitleSize(title: string): number {
   const width = 940;
   const MIN = 80;
   const MAX = 168;
-  for (let size = MAX; size >= 108; size -= 4) if (countLines(title, size, width) <= 2) return size;
+  for (let size = MAX; size >= 100; size -= 4) if (countLines(title, size, width) <= 2) return size;
   for (let size = 124; size >= MIN; size -= 4) if (countLines(title, size, width) <= 3) return size;
   return MIN;
 }
 
-function CoverPage({ script, kindLabel, images, total }: { script: InstagramScript; kindLabel: string; images: Images; total: number }) {
+function CoverPage({ script, kindLabel, images, total, font }: { script: InstagramScript; kindLabel: string; images: Images; total: number; font: CoverFont }) {
   const { hook } = script;
   const titleSize = fitTitleSize(hook.title);
   const subSize = sizeFor([...hook.sub].length, [[20, 44], [28, 40]], 36);
@@ -355,7 +362,7 @@ function CoverPage({ script, kindLabel, images, total }: { script: InstagramScri
         {/* 誰に向けた話か(無ければ、切り口の名前) */}
         <div style={{ display: "flex", padding: "10px 32px", borderRadius: 9999, background: COLOR.amber, color: COLOR.espresso.bottom, fontSize: 38, fontWeight: 900 }}>{hook.kicker ?? kindLabel}</div>
         <div style={{ display: "flex", width: "100%", marginTop: 38 }}>
-          <Phrases text={hook.title} fontSize={titleSize} weight={900} lineHeight={1.25} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
+          <Phrases text={hook.title} fontSize={titleSize} weight={font.weight} family="Title" lineHeight={1.25} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
         </div>
         <div style={{ display: "flex", width: "100%", marginTop: 34 }}>
           <Phrases text={hook.sub} fontSize={subSize} lineHeight={1.4} color={COLOR.amberSoft} />
@@ -474,26 +481,45 @@ function QaPage({ slide, n, page, total, images }: { slide: QaSlide; n: number; 
   );
 }
 
-function CtaPage({ script, page, total, images }: { script: InstagramScript; page: number; total: number; images: Images }) {
+function CtaPage({ script, page, total, images, socials }: { script: InstagramScript; page: number; total: number; images: Images; socials: SocialHandles }) {
+  const accounts = [
+    { label: "X", handle: socials.x },
+    { label: "Threads", handle: socials.threads },
+  ].filter((a): a is { label: string; handle: string } => Boolean(a.handle));
   const lineSize = sizeFor([...script.cta.line].length, [[16, 46], [24, 42]], 36);
+  const ctaAvatar = accounts.length > 0 ? 360 : 400;
   return (
     <Frame page={page} total={total}>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: 190, display: "flex", flexDirection: "column", alignItems: "center" }}>
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: accounts.length > 0 ? 150 : 190, display: "flex", flexDirection: "column", alignItems: "center" }}>
         <div style={{ display: "flex", fontSize: 84, fontWeight: 900, lineHeight: 1.25, background: `linear-gradient(transparent 64%, ${COLOR.accentSoft} 64%)` }}>続きはブログで</div>
-        <div style={{ display: "flex", marginTop: 34, padding: "20px 44px", borderRadius: 9999, background: COLOR.accent, color: COLOR.surface, fontSize: 48, fontWeight: 900 }}>プロフィールのリンクから</div>
-        <div style={{ display: "flex", marginTop: 32, fontSize: 40, fontWeight: 700, color: COLOR.muted }}>{SITE_HOST}</div>
+        <div style={{ display: "flex", marginTop: accounts.length > 0 ? 26 : 34, padding: "20px 44px", borderRadius: 9999, background: COLOR.accent, color: COLOR.surface, fontSize: 48, fontWeight: 900 }}>プロフィールのリンクから</div>
+        <div style={{ display: "flex", marginTop: accounts.length > 0 ? 18 : 32, fontSize: 40, fontWeight: 700, color: COLOR.muted }}>{SITE_HOST}</div>
+        {/* X・Threadsのアカウント名(文字だけ。画像のリンクは押せないため、検索してもらう。他社のロゴは使わない) */}
+        {accounts.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginTop: 16, gap: 10 }}>
+            <div style={{ display: "flex", fontSize: 30, fontWeight: 700, color: COLOR.muted }}>ほかのSNSでも発信中</div>
+            <div style={{ display: "flex", gap: 18 }}>
+              {accounts.map((a) => (
+                <div key={a.label} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 26px 8px 10px", borderRadius: 9999, background: COLOR.surface, border: `3px solid ${COLOR.border}` }}>
+                  <div style={{ display: "flex", padding: "4px 16px", borderRadius: 9999, background: COLOR.coffee, color: COLOR.surface, fontSize: 28, fontWeight: 900 }}>{a.label}</div>
+                  <div style={{ display: "flex", fontSize: 34, fontWeight: 900 }}>{a.handle}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: 640, display: "flex" }}>
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: accounts.length > 0 ? 672 : 640, display: "flex" }}>
         <Bubble tail="left">
           <Phrases text={script.cta.line} fontSize={lineSize} center />
         </Bubble>
       </div>
       <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 150, background: COLOR.coffee, display: "flex" }} />
       <div style={{ position: "absolute", left: 100, bottom: 120, display: "flex" }}>
-        <Avatar src={images.ctaResilient} size={400} />
+        <Avatar src={images.ctaResilient} size={ctaAvatar} />
       </div>
       <div style={{ position: "absolute", right: 100, bottom: 120, display: "flex" }}>
-        <Avatar src={images.ctaAiko} size={400} />
+        <Avatar src={images.ctaAiko} size={ctaAvatar} />
       </div>
       <div style={{ position: "absolute", left: 0, right: 0, bottom: 52, display: "flex", justifyContent: "center", fontSize: 38, fontWeight: 900, color: COLOR.accentSoft }}>
         フォロー・保存もおねがいします
@@ -507,7 +533,7 @@ function CtaPage({ script, page, total, images }: { script: InstagramScript; pag
 const KIND_LABEL = { point: "要点まとめ", compare: "NG → OK", qa: "Q & A" } as const;
 
 /** 台本に出てくる文字すべて(フォントに入れる文字の洗い出し用)。固定の文言も含める。 */
-function allText(script: InstagramScript): string {
+function allText(script: InstagramScript, socials: SocialHandles): string {
   const parts: string[] = [
     script.hook.title,
     script.hook.sub,
@@ -518,6 +544,9 @@ function allText(script: InstagramScript): string {
     "続きはブログでプロフィールのリンクからフォロー・保存もおねがいします",
     "アイコの素朴な疑問",
     SITE_HOST,
+    "ほかのSNSでも発信中XThreads",
+    socials.x ?? "",
+    socials.threads ?? "",
   ];
   for (const s of script.slides) {
     if (s.type === "point") parts.push(s.heading, ...s.bullets, s.line);
@@ -539,11 +568,12 @@ async function toJpeg(page: ReactNode, fonts: SatoriFont[]): Promise<Buffer> {
 }
 
 /** 台本から、スライド画像(表紙→本編→まとめ)をJPEGで描く。素材(フォント・キャラクター画像)が取れなければ例外にする。 */
-export async function renderSlides(script: InstagramScript): Promise<Buffer[]> {
+export async function renderSlides(script: InstagramScript, options: RenderOptions): Promise<Buffer[]> {
   const total = script.slides.length + 2;
   const kind = script.slides[0]?.type ?? "point";
 
-  const fonts = await loadFonts(allText(script));
+  const coverFont = getCoverFont(options.coverFont);
+  const fonts = await loadFonts(allText(script, options.socials), { text: script.hook.title, font: coverFont });
 
   // 画像は、同じものを何度も取らないよう、使う組み合わせごとに1回だけ取る
   const cache = new Map<string, Promise<string>>();
@@ -572,14 +602,14 @@ export async function renderSlides(script: InstagramScript): Promise<Buffer[]> {
   ]);
   const images: Images = { coverResilient, coverAiko, ctaResilient, ctaAiko, slide: slideImages };
 
-  const pages: ReactNode[] = [<CoverPage key="cover" script={script} kindLabel={KIND_LABEL[kind]} images={images} total={total} />];
-  script.slides.forEach((slide, i) => {
+  const pages: ReactNode[] = [<CoverPage key="cover" script={script} kindLabel={KIND_LABEL[kind]} images={images} total={total} font={coverFont} />];
+  if (!options.onlyCover) script.slides.forEach((slide, i) => {
     const props = { n: i + 1, page: i + 2, total, images: images.slide[i] };
     if (slide.type === "point") pages.push(<PointPage key={i} slide={slide} {...props} />);
     else if (slide.type === "compare") pages.push(<ComparePage key={i} slide={slide} {...props} />);
     else pages.push(<QaPage key={i} slide={slide} {...props} />);
   });
-  pages.push(<CtaPage key="cta" script={script} page={total} total={total} images={images} />);
+  if (!options.onlyCover) pages.push(<CtaPage key="cta" script={script} page={total} total={total} images={images} socials={options.socials} />);
 
   const out: Buffer[] = [];
   for (const page of pages) out.push(await toJpeg(page, fonts));

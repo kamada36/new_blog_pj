@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { contentPath } from "@/lib/slug";
 import { IG_STATUS_LABELS } from "@/lib/instagram/format";
 import { scriptRenderHash } from "@/lib/instagram/hash";
+import { defaultRenderOptions } from "@/lib/instagram/options";
 import { formatJst, toJstInputValue } from "@/lib/instagram/schedule";
 import { parseScript } from "@/lib/instagram/script";
 import { getInstagramSettings } from "@/lib/instagram/settings";
@@ -65,7 +66,7 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
         permalink: true,
         errorMessage: true,
         attempts: true,
-        article: { select: { title: true, slug: true } },
+        article: { select: { title: true, slug: true, author: { select: { snsX: true, snsThreads: true } } } },
       },
     }),
   ]);
@@ -84,7 +85,7 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
       caption: row.caption,
       slideUrls,
       /** 台本が変わったのに、画像が描き直されていない */
-      stale: !script || slideUrls.length === 0 || row.renderHash !== scriptRenderHash(script),
+      stale: !script || slideUrls.length === 0 || row.renderHash !== scriptRenderHash(script, defaultRenderOptions(row.article.author)),
       scheduledLabel: row.scheduledAt ? formatJst(row.scheduledAt) : null,
       scheduledInput: row.scheduledAt ? toJstInputValue(row.scheduledAt) : "",
       postedLabel: row.postedAt ? formatJst(row.postedAt) : null,

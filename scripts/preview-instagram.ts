@@ -1,11 +1,12 @@
 /**
  * Instagramスライドのデザイン確認用。サンプルの台本から画像を描いて、指定のフォルダへ書き出す(DB・AIは使わない)。
- *   npx tsx scripts/preview-instagram.ts <出力フォルダ> [point|compare|qa]
+ *   npx tsx scripts/preview-instagram.ts <出力フォルダ> [point|compare|qa] [表紙のフォントID]
  * デザイン(src/lib/instagram/render.tsx)を変えたら、src/lib/instagram/hash.ts の DESIGN_VERSION を増やすこと。
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { renderSlides } from "../src/lib/instagram/render";
+import { COVER_FONTS, DEFAULT_COVER_FONT } from "../src/lib/instagram/options";
 import { scriptSchema, type InstagramScript } from "../src/lib/instagram/script";
 
 const SAMPLES: Record<string, unknown> = {
@@ -116,14 +117,15 @@ const SAMPLES: Record<string, unknown> = {
 };
 
 async function main() {
-  const [outDir, only] = process.argv.slice(2);
+  const [outDir, only, fontId] = process.argv.slice(2);
   if (!outDir) throw new Error("使い方: npx tsx scripts/preview-instagram.ts <出力フォルダ> [point|compare|qa]");
   await mkdir(outDir, { recursive: true });
   for (const [name, raw] of Object.entries(SAMPLES)) {
     if (only && only !== name) continue;
     const script: InstagramScript = scriptSchema.parse(raw);
     const started = Date.now();
-    const images = await renderSlides(script);
+    const coverFont = COVER_FONTS.some((f) => f.id === fontId) ? fontId : DEFAULT_COVER_FONT;
+    const images = await renderSlides(script, { coverFont, socials: { x: "@resilient_cer", threads: "@resilient_cer" } });
     console.log(`${name}: ${images.length}枚 ${Date.now() - started}ms`);
     for (const [i, body] of images.entries()) await writeFile(join(outDir, `${name}-${i + 1}.jpg`), body);
   }
