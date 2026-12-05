@@ -24,6 +24,7 @@
     "@uiw/react-codemirror": "^4.25.11",
     "ai": "^7.0.127",
     "bcryptjs": "^3.0.3",
+    "budoux": "^0.10.5",
     "date-fns": "^4.4.0",
     "github-slugger": "^2.0.0",
     "jose": "^6.2.12",

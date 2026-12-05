@@ -94,3 +94,11 @@ export function resolveEmotionIconUrl(character: BalloonCharacter, emotion: Emot
   const path = paths[Math.floor(Math.random() * paths.length)];
   return `${mediaBaseUrl()}/${path}-150x150.png`;
 }
+
+/**
+ * 感情名に対応する、元の大きさ(500×500の透過PNG)の画像URL。Instagramのスライドのように、アイコンを大きく使う用途向け。
+ * 同じ感情・キャラなら、毎回同じ画像を返す(normalは先頭の1種類)。画像の描き直しで見た目が変わらないようにするため。
+ */
+export function resolveEmotionImageUrl(character: BalloonCharacter, emotion: Emotion): string {
+  return `${mediaBaseUrl()}/${ICON_PATHS[emotion][character][0]}.png`;
+}

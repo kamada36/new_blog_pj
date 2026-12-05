@@ -1,0 +1,311 @@
+import "server-only";
+import type { Prisma } from "@/generated/prisma/client";
+import { prisma } from "@/lib/prisma";
+import { deleteFileFromR2, getPublicUrl, putObjectToR2 } from "@/lib/r2";
+import { generateInstagramScript, type InstagramArticleSource } from "./generate";
+import { CAPTION_MAX_CHARS, countChars, IG_VARIANT_NUMBERS, normalizeCaption, type IgStatus } from "./format";
+import { scriptRenderHash } from "./hash";
+import { pickNextSlots } from "./schedule";
+import { buildCaption, parseScript, scriptSchema, type InstagramScript } from "./script";
+import { getInstagramSettings } from "./settings";
+
+// Instagram投稿の台本・画像・承認の保存まわり。投稿そのもの(Instagram APIの呼び出し)は publish.ts。
+
+const SOURCE_SELECT = {
+  title: true,
+  metaDescription: true,
+  excerpt: true,
+  contentMarkdown: true,
+  linkIndex: { select: { summary: true, keywords: true } },
+} as const;
+
+type SourceRow = {
+  title: string;
+  metaDescription: string;
+  excerpt: string;
+  contentMarkdown: string;
+  linkIndex: { summary: string; keywords: string[] } | null;
+};
+
+function toSource(article: SourceRow): InstagramArticleSource {
+  return {
+    title: article.title,
+    metaDescription: article.metaDescription,
+    excerpt: article.excerpt,
+    contentMarkdown: article.contentMarkdown,
+    summary: article.linkIndex?.summary,
+    keywords: article.linkIndex?.keywords,
+  };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+// ─── 統計 ───────────────────────────────────────────────────────────────
+
+export interface InstagramStats {
+  publishedArticles: number;
+  articlesWithPosts: number;
+  byStatus: Record<IgStatus, number>;
+}
+
+export async function getInstagramStats(): Promise<InstagramStats> {
+  const [publishedArticles, articlesWithPosts, grouped] = await Promise.all([
+    prisma.article.count({ where: { status: "published" } }),
+    prisma.article.count({ where: { status: "published", instagramPosts: { some: {} } } }),
+    prisma.instagramPost.groupBy({ by: ["status"], _count: { _all: true } }),
+  ]);
+  const byStatus: InstagramStats["byStatus"] = { draft: 0, approved: 0, publishing: 0, posted: 0, error: 0, skipped: 0 };
+  for (const g of grouped) if (g.status in byStatus) byStatus[g.status as IgStatus] = g._count._all;
+  return { publishedArticles, articlesWithPosts, byStatus };
+}
+
+// ─── 作る記事の選び方 ───────────────────────────────────────────────────────
+
+export interface InstagramCandidate {
+  articleId: string;
+  title: string;
+  variant: number;
+}
+
+/**
+ * 次に台本を作る記事と切り口を、count 件ぶん選ぶ(同じ記事は1回に1つだけ)。
+ * 使った切り口が少ない記事から先に、同じなら、最後に使ってから長い記事から、それも同じなら新しい記事から選ぶ。
+ * 切り口は、まだ作っていない中で番号が小さいもの。3つとも作った記事は選ばない。
+ */
+export async function pickCandidates(count: number, excludeArticleIds: string[] = []): Promise<InstagramCandidate[]> {
+  const articles = await prisma.article.findMany({
+    where: { status: "published", id: { notIn: excludeArticleIds } },
+    select: { id: true, title: true, publishedAt: true, instagramPosts: { select: { variant: true, createdAt: true } } },
+  });
+
+  const eligible = articles
+    .map((a) => {
+      const used = new Set(a.instagramPosts.map((p) => p.variant));
+      const variant = IG_VARIANT_NUMBERS.find((v) => !used.has(v));
+      const lastUsed = a.instagramPosts.reduce((max, p) => Math.max(max, p.createdAt.getTime()), 0);
+      return { id: a.id, title: a.title, variant, usedCount: used.size, lastUsed, publishedAt: a.publishedAt?.getTime() ?? 0 };
+    })
+    .filter((a): a is typeof a & { variant: number } => a.variant !== undefined);
+
+  eligible.sort((a, b) => a.usedCount - b.usedCount || a.lastUsed - b.lastUsed || b.publishedAt - a.publishedAt);
+  return eligible.slice(0, count).map((a) => ({ articleId: a.id, title: a.title, variant: a.variant }));
+}
+
+/** 指定した記事で、まだ作っていない切り口の番号(手動で作るときの選択肢) */
+export async function listArticleOptions(): Promise<{ id: string; title: string; usedVariants: number[] }[]> {
+  const articles = await prisma.article.findMany({
+    where: { status: "published" },
+    orderBy: { publishedAt: "desc" },
+    select: { id: true, title: true, instagramPosts: { select: { variant: true } } },
+  });
+  return articles.map((a) => ({ id: a.id, title: a.title, usedVariants: a.instagramPosts.map((p) => p.variant) }));
+}
+
+// ─── 台本の作成・画像の描画 ───────────────────────────────────────────────
+
+/** 描いた画像をR2へ保存し、投稿に記録する。以前の画像は(残っていれば)消す。 */
+async function renderAndSave(postId: string, script: InstagramScript): Promise<void> {
+  // 画像処理のライブラリは大きいので、実際に描くときだけ読み込む
+  const { renderSlides } = await import("./render");
+  const hash = scriptRenderHash(script);
+  const images = await renderSlides(script);
+
+  const keys: string[] = [];
+  try {
+    for (const [i, body] of images.entries()) {
+      const key = `instagram/${postId}/${hash}-${i + 1}.jpg`;
+      await putObjectToR2(key, body, "image/jpeg", "public, max-age=31536000, immutable");
+      keys.push(key);
+    }
+  } catch (error) {
+    // 途中まで置いた画像は、使われないので消す
+    await Promise.allSettled(keys.map((k) => deleteFileFromR2(k)));
+    throw error;
+  }
+
+  const previous = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { slideKeys: true } });
+  await prisma.instagramPost.update({
+    where: { id: postId },
+    data: { slideKeys: keys, slideUrls: keys.map(getPublicUrl), renderHash: hash },
+  });
+  const stale = stringList(previous?.slideKeys).filter((k) => !keys.includes(k));
+  await Promise.allSettled(stale.map((k) => deleteFileFromR2(k)));
+}
+
+/** 記事から台本を作り、画像まで描いて、「承認待ち」の投稿として保存する。 */
+export async function createDraft(articleId: string, variant: number): Promise<{ id: string }> {
+  const article = await prisma.article.findUnique({ where: { id: articleId }, select: { id: true, status: true, ...SOURCE_SELECT } });
+  if (!article) throw new Error("記事が見つかりませんでした。");
+  if (article.status !== "published") throw new Error("公開中の記事だけが対象です。");
+  if (!IG_VARIANT_NUMBERS.includes(variant)) throw new Error("切り口の指定が正しくありません。");
+  if (await prisma.instagramPost.findUnique({ where: { articleId_variant: { articleId, variant } }, select: { id: true } })) {
+    throw new Error("この記事のこの切り口は、すでに作成済みです。");
+  }
+
+  const script = await generateInstagramScript(toSource(article), variant);
+  const post = await prisma.instagramPost.create({
+    data: { articleId, variant, script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, article.title) },
+    select: { id: true },
+  });
+  try {
+    await renderAndSave(post.id, script);
+  } catch (error) {
+    // 画像が描けなかった台本は、後から「画像を作り直す」で描けるよう、残す
+    console.error(`[instagram] 投稿 ${post.id} の画像の描画に失敗しました:`, error);
+    throw new Error(`台本は保存しましたが、画像を作れませんでした(${error instanceof Error ? error.message : "不明なエラー"})。一覧の「画像を作り直す」で再試行できます。`);
+  }
+  return post;
+}
+
+/** 同じ記事・同じ切り口で、台本から作り直す(承認前の投稿だけ)。 */
+export async function regenerateScript(postId: string): Promise<void> {
+  const post = await prisma.instagramPost.findUnique({
+    where: { id: postId },
+    select: { id: true, variant: true, status: true, article: { select: { ...SOURCE_SELECT } } },
+  });
+  if (!post) throw new Error("投稿が見つかりませんでした。");
+  if (post.status !== "draft" && post.status !== "error" && post.status !== "skipped") throw new Error("承認前の投稿だけ、作り直せます。");
+
+  const script = await generateInstagramScript(toSource(post.article), post.variant);
+  await prisma.instagramPost.update({
+    where: { id: postId },
+    data: { script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, post.article.title), status: "draft", errorMessage: null, scheduledAt: null, creationId: null },
+  });
+  await renderAndSave(postId, script);
+}
+
+/** 台本の内容から、画像を描き直す。 */
+export async function rerender(postId: string): Promise<void> {
+  const post = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { script: true, status: true } });
+  if (!post) throw new Error("投稿が見つかりませんでした。");
+  const script = parseScript(post.script);
+  if (!script) throw new Error("台本の形式が正しくありません。台本から作り直してください。");
+  await renderAndSave(postId, script);
+}
+
+/** 台本とキャプションの編集を保存して、画像を描き直す。承認済みの投稿を編集したら、承認待ちに戻す(内容が変わるため)。 */
+export async function saveEdit(postId: string, scriptInput: unknown, captionInput: string): Promise<void> {
+  const parsed = scriptSchema.safeParse(scriptInput);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new Error(`入力内容が正しくありません(${issue.path.join(" › ") || "全体"}: ${issue.message})。`);
+  }
+  const caption = normalizeCaption(captionInput);
+  if (!caption) throw new Error("キャプションを入力してください。");
+  if (countChars(caption) > CAPTION_MAX_CHARS) throw new Error(`キャプションは${CAPTION_MAX_CHARS}文字以内にしてください(いま${countChars(caption)}文字)。`);
+
+  const current = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { status: true } });
+  if (!current) throw new Error("投稿が見つかりませんでした。");
+  if (current.status === "posted" || current.status === "publishing") throw new Error("投稿済み・投稿中の投稿は編集できません。");
+
+  await prisma.instagramPost.update({
+    where: { id: postId },
+    data: {
+      script: parsed.data as unknown as Prisma.InputJsonValue,
+      caption,
+      // 画像が変わるので、承認はやり直し。エラーの投稿は承認待ちに戻す
+      status: "draft",
+      scheduledAt: null,
+      creationId: null,
+      errorMessage: null,
+      attempts: 0,
+    },
+  });
+  await renderAndSave(postId, parsed.data);
+}
+
+// ─── 承認・投稿予定 ─────────────────────────────────────────────────────
+
+export interface ApproveResult {
+  approved: number;
+  /** 承認できなかった投稿とその理由 */
+  rejected: { id: string; reason: string }[];
+}
+
+/** 投稿予定として、すでに日が埋まっている日時(まだ投稿されていない承認済み・投稿中と、今日以降に投稿したもの) */
+async function takenTimes(excludeIds: string[]): Promise<Date[]> {
+  const since = new Date(Date.now() - 36 * 60 * 60 * 1000);
+  const rows = await prisma.instagramPost.findMany({
+    where: {
+      id: { notIn: excludeIds },
+      OR: [{ status: { in: ["approved", "publishing"] }, scheduledAt: { not: null } }, { status: "posted", postedAt: { gte: since } }],
+    },
+    select: { scheduledAt: true, postedAt: true, status: true },
+  });
+  return rows.flatMap((r) => (r.status === "posted" ? (r.postedAt ? [r.postedAt] : []) : r.scheduledAt ? [r.scheduledAt] : []));
+}
+
+/** 承認する。連携済みで、画像が最新の投稿だけが対象。投稿日時は、設定の曜日・時間帯から、空いている日を順に自動で割り当てる。 */
+export async function approvePosts(ids: string[]): Promise<ApproveResult> {
+  const settings = await getInstagramSettings();
+  if (!settings.connected) {
+    return { approved: 0, rejected: ids.map((id) => ({ id, reason: "Instagramが未連携です。ページ上部の「Instagram連携」でアクセストークンを登録してください。" })) };
+  }
+
+  const posts = await prisma.instagramPost.findMany({
+    where: { id: { in: ids } },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, status: true, script: true, slideUrls: true, renderHash: true, caption: true },
+  });
+
+  const rejected: ApproveResult["rejected"] = [];
+  const ok: string[] = [];
+  for (const post of posts) {
+    const script = parseScript(post.script);
+    const urls = stringList(post.slideUrls);
+    if (post.status !== "draft" && post.status !== "skipped") rejected.push({ id: post.id, reason: "承認待ち・スキップの投稿だけ、承認できます。" });
+    else if (!script || urls.length < 2 || post.renderHash !== scriptRenderHash(script)) rejected.push({ id: post.id, reason: "画像が最新ではありません。「画像を作り直す」を実行してください。" });
+    else if (countChars(post.caption) > CAPTION_MAX_CHARS) rejected.push({ id: post.id, reason: `キャプションが${CAPTION_MAX_CHARS}文字を超えています。` });
+    else ok.push(post.id);
+  }
+  if (ok.length === 0) return { approved: 0, rejected };
+
+  const slots = pickNextSlots({ weekdays: settings.weekdays, frame: settings.frame, taken: await takenTimes(ok), now: new Date() }, ok.length);
+  if (slots.length < ok.length) {
+    for (const id of ok.slice(slots.length)) rejected.push({ id, reason: "投稿できる日が見つかりませんでした(設定の曜日・時間帯を確認してください)。" });
+  }
+  const assigned = ok.slice(0, slots.length);
+  await prisma.$transaction(
+    assigned.map((id, i) =>
+      prisma.instagramPost.update({ where: { id }, data: { status: "approved", scheduledAt: slots[i], errorMessage: null, attempts: 0 } })
+    ),
+    { timeout: 20_000 }
+  );
+  return { approved: assigned.length, rejected };
+}
+
+/** 承認を取り消して、承認待ちに戻す(投稿予定も外す)。 */
+export async function unapprove(id: string): Promise<boolean> {
+  const res = await prisma.instagramPost.updateMany({ where: { id, status: "approved" }, data: { status: "draft", scheduledAt: null } });
+  return res.count > 0;
+}
+
+export async function skipPost(id: string): Promise<void> {
+  await prisma.instagramPost.updateMany({ where: { id, status: { in: ["draft", "approved", "error"] } }, data: { status: "skipped", scheduledAt: null } });
+}
+
+/** 投稿予定の日時を変える(承認済みの投稿だけ)。 */
+export async function reschedule(id: string, scheduledAt: Date): Promise<boolean> {
+  const res = await prisma.instagramPost.updateMany({ where: { id, status: "approved" }, data: { scheduledAt } });
+  return res.count > 0;
+}
+
+/** エラーの投稿を、もう一度投稿できる状態(承認済み・すぐ投稿)にする。 */
+export async function retry(id: string): Promise<boolean> {
+  const res = await prisma.instagramPost.updateMany({
+    where: { id, status: "error" },
+    data: { status: "approved", scheduledAt: new Date(), attempts: 0, errorMessage: null },
+  });
+  return res.count > 0;
+}
+
+/** 投稿(画像も)を削除する。投稿済みのものは、履歴として残すため削除できない。 */
+export async function deletePost(id: string): Promise<boolean> {
+  const post = await prisma.instagramPost.findUnique({ where: { id }, select: { status: true, slideKeys: true } });
+  if (!post || post.status === "posted" || post.status === "publishing") return false;
+  await prisma.instagramPost.delete({ where: { id } });
+  await Promise.allSettled(stringList(post.slideKeys).map((k) => deleteFileFromR2(k)));
+  return true;
+}

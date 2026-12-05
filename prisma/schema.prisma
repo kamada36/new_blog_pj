@@ -126,6 +126,9 @@ model Article {
   // X・Threadsへの紹介投稿(SNS投稿キュー)
   snsPosts SnsPost[]
 
+  // Instagramへの紹介投稿(スライド画像のカルーセル)
+  instagramPosts InstagramPost[]
+
   @@index([status, publishedAt])
   @@index([categoryId])
   @@index([affiliateStatus])
@@ -407,4 +410,56 @@ model LoginFailure {
 
   @@index([email, createdAt])
 
+}
+
+// 記事の紹介投稿(Instagram)。記事からAIが台本(script)を作り、サイト側でスライド画像(JPEG)に描いてR2へ置く。
+// 管理画面で確認・承認すると、投稿日時が自動で決まり、時間になるとサイトがInstagram APIで自動投稿する。
+// 1記事につき variant(1〜3: 要点まとめ / NG→OK / Q&A)ごとに1件。
+model InstagramPost {
+  id           String    @id @default(cuid())
+  variant      Int
+  /// 台本(lib/instagram/script.ts のスキーマに沿ったJSON)。画像・キャプションはここから作る
+  script       Json
+  /// 投稿のキャプション(ハッシュタグ込み。編集できる)
+  caption      String
+  /// "draft"(承認待ち) | "approved"(承認済み・投稿待ち) | "publishing"(投稿中) | "posted" | "error" | "skipped"
+  status       String    @default("draft")
+  /// 描画済みのスライド画像の公開URL(JPEG。表紙から順)と、R2のキー。空なら未描画
+  slideUrls    Json      @default("[]")
+  slideKeys    Json      @default("[]")
+  /// 画像を描いたときの台本・デザインのハッシュ。いまの台本と違えば、描き直しが必要
+  renderHash   String?
+  /// 投稿予定の日時。承認すると、設定(曜日・時間帯)から空いている日が自動で入る
+  scheduledAt  DateTime?
+  /// Instagram側のカルーセルコンテナID(投稿の途中で止まったときの再開に使う)
+  creationId   String?
+  mediaId      String?
+  permalink    String?
+  postedAt     DateTime?
+  errorMessage String?
+  attempts     Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  article   Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  articleId String
+
+  @@unique([articleId, variant])
+  @@index([status, scheduledAt])
+}
+
+// Instagram連携の設定(1行だけ。id は常に "default")。アクセストークンは60日で切れるため、自動更新したものをここに保存する。
+model InstagramSetting {
+  id               String    @id @default("default")
+  /// 投稿する曜日(0=日〜6=土をカンマ区切り)。週3〜5本なら、例: "1,3,5"
+  weekdays         String    @default("1,3,5")
+  /// 投稿時間帯(日本時間 "HH:mm-HH:mm")。この範囲でランダムに時刻を決める
+  timeFrame        String    @default("19:00-21:00")
+  /// 連携中のInstagramアカウント(Instagram APIのユーザーIDとユーザー名)
+  igUserId         String?
+  igUsername       String?
+  /// 長期アクセストークン(60日有効。期限が近づくと自動で更新する)。画面には表示しない
+  accessToken      String?
+  tokenExpiresAt   DateTime?
+  tokenRefreshedAt DateTime?
 }
