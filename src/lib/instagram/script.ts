@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { EMOTIONS } from "@/lib/ai/emotions";
+import { applyCaptionGuide } from "./options";
 
 // Instagramスライドの「台本」。AIはこのJSONだけを作り、画像(render.tsx)とキャプションはここから決まる。
 // 画面(クライアント)とサーバーの両方から使うため、Node固有APIには依存しない。
@@ -110,10 +111,10 @@ export function parseScript(value: unknown): InstagramScript | null {
 
 /**
  * キャプション(本文+記事への案内+ハッシュタグ)の初期値を、台本から組み立てる。
- * Instagramのキャプションのリンクは押せないため、記事へはプロフィールのリンクから行ってもらう案内を、決まった文で付ける。
+ * Instagramのキャプションのリンクは押せないため、記事へはプロフィールのリンクから行ってもらう案内(管理画面の設定。未設定なら標準の文)を付ける。
  */
-export function buildCaption(script: InstagramScript, articleTitle: string): string {
-  return [script.caption.trim(), `▼ 詳しい解説は、プロフィールのリンクから\nブログ記事「${articleTitle}」`, script.hashtags.join(" ")].join("\n\n");
+export function buildCaption(script: InstagramScript, articleTitle: string, guide?: string | null): string {
+  return [script.caption.trim(), applyCaptionGuide(guide, articleTitle), script.hashtags.join(" ")].join("\n\n");
 }
 
 /** スライドの総枚数(表紙+本編+最後のまとめ) */

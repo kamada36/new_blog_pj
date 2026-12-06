@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ModelSelect } from "@/components/admin/ai/ModelSelect";
 import { IG_VARIANTS } from "@/lib/instagram/format";
 import { createInstagramDraftAction, pickInstagramCandidatesAction } from "./actions";
 
@@ -17,9 +18,10 @@ type ArticleOption = { id: string; title: string; usedVariants: number[] };
  * 台本とスライド画像を作る。おまかせ(使った回数が少ない記事から順に、数件)と、記事・切り口を選んで1件、の2通り。
  * 1件ずつ(AIと画像の処理で数十秒かかるため)サーバーへ依頼する。
  */
-export function GeneratePanel({ articles }: { articles: ArticleOption[] }) {
+export function GeneratePanel({ articles, defaultModel }: { articles: ArticleOption[]; defaultModel: string }) {
   const router = useRouter();
   const [count, setCount] = useState(3);
+  const [modelId, setModelId] = useState(defaultModel);
   const [articleId, setArticleId] = useState("");
   const [variant, setVariant] = useState(1);
   const [running, setRunning] = useState(false);
@@ -49,7 +51,7 @@ export function GeneratePanel({ articles }: { articles: ArticleOption[] }) {
       for (const [i, candidate] of picked.candidates.entries()) {
         if (stopRef.current) break;
         setProgress(`${i + 1}/${picked.candidates.length}件目を作成中: ${candidate.title}`);
-        const result = await createInstagramDraftAction({ articleId: candidate.articleId, variant: candidate.variant });
+        const result = await createInstagramDraftAction({ articleId: candidate.articleId, variant: candidate.variant, modelId });
         excludeIds.push(candidate.articleId);
         if (result.ok) made++;
         else failed.push(`「${candidate.title}」: ${result.error}`);
@@ -71,7 +73,7 @@ export function GeneratePanel({ articles }: { articles: ArticleOption[] }) {
     setFailures([]);
     setProgress("作成中…(30秒ほどかかります)");
     try {
-      const result = await createInstagramDraftAction({ articleId, variant });
+      const result = await createInstagramDraftAction({ articleId, variant, modelId });
       if (!result.ok) setError(result.error);
       else setProgress("作成しました。「承認待ち」で確認してください。");
     } catch (e) {
@@ -84,11 +86,15 @@ export function GeneratePanel({ articles }: { articles: ArticleOption[] }) {
 
   return (
     <section className="rounded-2xl border border-border bg-surface p-4">
-      <h2 className="text-sm font-bold">2. 台本とスライドを作る</h2>
+      <h2 className="text-sm font-bold">3. 台本とスライドを作る</h2>
       <p className="mt-1 text-xs text-foreground-muted">
         記事の内容から、AIが台本(表紙の見出し・スライドの文・キャプション)を作り、レジサンとアイコのスライド画像に仕上げます。1記事につき、切り口の違う3パターン(
         {IG_VARIANTS.map((v) => v.label).join(" / ")})を作れます。作ったものは「承認待ち」になり、承認するまで投稿されません。AIの利用料がかかります(1件あたり数円以下)。
       </p>
+
+      <div className="mt-3 max-w-md">
+        <ModelSelect label="今回使うAIモデル" value={modelId} onChange={setModelId} disabled={running} hint="標準は、上の設定のモデル。ここで変えると、今回だけそのモデルで作ります。" />
+      </div>
 
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <label className="text-xs">

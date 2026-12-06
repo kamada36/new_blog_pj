@@ -5,13 +5,11 @@ import { getSessionUser } from "@/lib/auth";
 import { describeAiError } from "@/lib/ai/provider";
 import { InstagramApiError } from "@/lib/instagram/api";
 import { isTimeKey, parseTimeFrame } from "@/lib/instagram/format";
+import { CAPTION_GUIDE_MAX, COVER_FONTS, CTA_TEXT_LIMITS, handleFromLink } from "@/lib/instagram/options";
+import { getModel } from "@/lib/ai/models";
 import { publishPost } from "@/lib/instagram/publish";
 import { fromJstInputValue } from "@/lib/instagram/schedule";
-import {
-  connectInstagram,
-  disconnectInstagram,
-  saveInstagramSchedule,
-} from "@/lib/instagram/settings";
+import { connectInstagram, disconnectInstagram, saveContentSettings, saveInstagramSchedule } from "@/lib/instagram/settings";
 import {
   approvePosts,
   createDraft,
@@ -78,6 +76,38 @@ export async function saveInstagramScheduleAction(input: z.input<typeof schedule
   return { ok: true };
 }
 
+const contentSettingsSchema = z.object({
+  aiModel: z.string().max(100),
+  xHandle: z.string().max(300),
+  threadsHandle: z.string().max(300),
+  showSocials: z.boolean(),
+  coverFont: z.string().max(50),
+  ctaHeadline: z.string().max(CTA_TEXT_LIMITS.headline),
+  ctaPill: z.string().max(CTA_TEXT_LIMITS.pill),
+  ctaHost: z.string().max(CTA_TEXT_LIMITS.host),
+  recapTitle: z.string().max(CTA_TEXT_LIMITS.recapTitle),
+  recapNote: z.string().max(CTA_TEXT_LIMITS.recapNote),
+  footerText: z.string().max(CTA_TEXT_LIMITS.footer),
+  captionGuide: z.string().max(CAPTION_GUIDE_MAX),
+});
+
+/**
+ * スライド・キャプションの設定(AIモデル・SNSのアカウント名・最後のスライドの固定文言・キャプションの案内文・表紙のフォント)を保存する。
+ * 空欄は「標準を使う」。保存済みの投稿は、画像の見た目が変わる設定なら、「画像が最新ではありません」と表示され、作り直しの対象になる。
+ */
+export async function saveInstagramContentSettingsAction(input: z.input<typeof contentSettingsSchema>): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const parsed = contentSettingsSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "文字数が多すぎる項目があります。各欄の文字数の上限を確認してください。" };
+  const v = parsed.data;
+  if (v.aiModel && !getModel(v.aiModel)) return { ok: false, error: "選んだAIモデルが一覧にありません。" };
+  if (v.coverFont && !COVER_FONTS.some((f) => f.id === v.coverFont)) return { ok: false, error: "選んだフォントが一覧にありません。" };
+  if (v.xHandle.trim() && !handleFromLink(v.xHandle)) return { ok: false, error: "Xのアカウント名は、「@名前」または「https://x.com/名前」の形で入力してください。" };
+  if (v.threadsHandle.trim() && !handleFromLink(v.threadsHandle)) return { ok: false, error: "Threadsのアカウント名は、「@名前」または「https://www.threads.net/@名前」の形で入力してください。" };
+  await saveContentSettings(v);
+  return { ok: true };
+}
+
 // ─── 作成 ───────────────────────────────────────────────────────────────
 
 /** 次に作る記事と切り口を選ぶ(画面側が、1件ずつ createInstagramDraftAction を呼ぶ)。 */
@@ -88,10 +118,10 @@ export async function pickInstagramCandidatesAction(input: { count: number; excl
 }
 
 /** 1件の台本をAIで作り、画像まで描く。AIと画像の処理で数十秒かかるため、1回の呼び出しで1件だけ作る。 */
-export async function createInstagramDraftAction(input: { articleId: string; variant: number }): Promise<ActionResult<{ id: string }>> {
+export async function createInstagramDraftAction(input: { articleId: string; variant: number; modelId?: string }): Promise<ActionResult<{ id: string }>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   try {
-    return { ok: true, ...(await createDraft(String(input.articleId), Number(input.variant))) };
+    return { ok: true, ...(await createDraft(String(input.articleId), Number(input.variant), input.modelId ? String(input.modelId) : undefined)) };
   } catch (error) {
     console.error("[instagram] 台本の作成に失敗しました:", error);
     return { ok: false, error: errorMessage(error, "台本の作成に失敗しました。") };
@@ -99,10 +129,10 @@ export async function createInstagramDraftAction(input: { articleId: string; var
 }
 
 /** 同じ記事・切り口で、台本から作り直す(承認前の投稿だけ)。 */
-export async function regenerateInstagramScriptAction(id: string): Promise<ActionResult> {
+export async function regenerateInstagramScriptAction(id: string, modelId?: string): Promise<ActionResult> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   try {
-    await regenerateScript(String(id));
+    await regenerateScript(String(id), modelId ? String(modelId) : undefined);
     return { ok: true };
   } catch (error) {
     console.error("[instagram] 台本の作り直しに失敗しました:", error);

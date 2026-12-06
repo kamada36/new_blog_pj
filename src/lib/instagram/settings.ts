@@ -2,6 +2,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { fetchAccount, InstagramApiError, refreshAccessToken } from "./api";
 import { DEFAULT_TIME_FRAME, DEFAULT_WEEKDAYS, parseTimeFrame, parseWeekdays, stringifyWeekdays, type IgTimeFrame } from "./format";
+import type { InstagramContentSettings } from "./options";
 
 // Instagram連携の設定(投稿する曜日・時間帯)と、アクセストークンの保管・自動更新。
 // トークンは画面に出さない(connected かどうか・アカウント名・期限だけを、画面用に返す)。
@@ -16,12 +17,60 @@ async function loadRow() {
   return prisma.instagramSetting.upsert({ where: { id: "default" }, update: {}, create: { id: "default" } });
 }
 
+type SettingRow = Awaited<ReturnType<typeof loadRow>>;
+
+/** DBの行から、画面・描画で使う設定(空の項目は空の文字列)を取り出す。 */
+function contentOf(row: SettingRow): InstagramContentSettings {
+  return {
+    aiModel: row.aiModel ?? "",
+    xHandle: row.xHandle ?? "",
+    threadsHandle: row.threadsHandle ?? "",
+    showSocials: row.showSocials,
+    coverFont: row.coverFont ?? "",
+    ctaHeadline: row.ctaHeadline ?? "",
+    ctaPill: row.ctaPill ?? "",
+    ctaHost: row.ctaHost ?? "",
+    recapTitle: row.recapTitle ?? "",
+    recapNote: row.recapNote ?? "",
+    footerText: row.footerText ?? "",
+    captionGuide: row.captionGuide ?? "",
+  };
+}
+
+/** スライド・キャプションの設定(画像を描く・台本を作るときに読む)。 */
+export async function loadContentSettings(): Promise<InstagramContentSettings> {
+  return contentOf(await loadRow());
+}
+
+/** スライド・キャプションの設定を保存する。空の文字列は「標準を使う」(NULL)として保存する。 */
+export async function saveContentSettings(input: InstagramContentSettings): Promise<void> {
+  const orNull = (v: string) => (v.trim() ? v.trim() : null);
+  const data = {
+    aiModel: orNull(input.aiModel),
+    xHandle: orNull(input.xHandle),
+    threadsHandle: orNull(input.threadsHandle),
+    showSocials: input.showSocials,
+    coverFont: orNull(input.coverFont),
+    ctaHeadline: orNull(input.ctaHeadline),
+    ctaPill: orNull(input.ctaPill),
+    ctaHost: orNull(input.ctaHost),
+    recapTitle: orNull(input.recapTitle),
+    recapNote: orNull(input.recapNote),
+    footerText: orNull(input.footerText),
+    // 案内文は、改行を含むため、前後の空白だけを整える
+    captionGuide: input.captionGuide.trim() ? input.captionGuide.replace(/\r\n?/g, "\n").trim() : null,
+  };
+  await prisma.instagramSetting.upsert({ where: { id: "default" }, update: data, create: { id: "default", ...data } });
+}
+
 export interface InstagramSettingsView {
   weekdays: number[];
   frame: IgTimeFrame;
   connected: boolean;
   username: string | null;
   tokenExpiresAt: Date | null;
+  /** スライド・キャプションの設定 */
+  content: InstagramContentSettings;
 }
 
 /** 画面用の設定(トークンは含めない)。保存された値が壊れていれば、初期値に戻して返す。 */
@@ -33,6 +82,7 @@ export async function getInstagramSettings(): Promise<InstagramSettingsView> {
     connected: Boolean(row.accessToken && row.igUserId),
     username: row.igUsername,
     tokenExpiresAt: row.tokenExpiresAt,
+    content: contentOf(row),
   };
 }
 

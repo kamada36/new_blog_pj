@@ -6,7 +6,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { renderSlides } from "../src/lib/instagram/render";
-import { COVER_FONTS, DEFAULT_COVER_FONT } from "../src/lib/instagram/options";
+import { COVER_FONTS, resolveRenderOptions } from "../src/lib/instagram/options";
 import { scriptSchema, type InstagramScript } from "../src/lib/instagram/script";
 
 const CAPTION = { caption: "サンプルのキャプションです。", hashtags: ["#未経験転職", "#IT転職"] };
@@ -131,8 +131,8 @@ async function main() {
     if (only && only !== name) continue;
     const script: InstagramScript = scriptSchema.parse(raw);
     const started = Date.now();
-    const coverFont = COVER_FONTS.some((f) => f.id === fontId) ? fontId : DEFAULT_COVER_FONT;
-    const images = await renderSlides(script, { coverFont, socials: { x: "@resilient_cer", threads: "@resilient_cer" } });
+    const options = resolveRenderOptions({ coverFont: COVER_FONTS.some((f) => f.id === fontId) ? fontId : "", xHandle: "@resilient_cer", threadsHandle: "@resilient_cer" });
+    const images = await renderSlides(script, options);
     console.log(`${name}: ${images.length}枚 ${Date.now() - started}ms`);
     for (const [i, body] of images.entries()) await writeFile(join(outDir, `${name}-${i + 1}.jpg`), body);
   }

@@ -438,6 +438,8 @@ model InstagramPost {
   postedAt     DateTime?
   errorMessage String?
   attempts     Int       @default(0)
+  /// この台本を作ったAIモデルのID(モデルの比較用)
+  aiModel      String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -462,4 +464,24 @@ model InstagramSetting {
   accessToken      String?
   tokenExpiresAt   DateTime?
   tokenRefreshedAt DateTime?
+
+  // ─── スライド・キャプションの見た目と文言の設定(NULLのものは、lib/instagram/options.ts の標準を使う) ───
+  /// 作成に使うAIモデルのID(未設定なら標準のモデル)
+  aiModel          String?
+  /// 最後のスライドに載せるXとThreadsのアカウント名(@名前 またはURL)。未設定ならプロフィールのリンクから取る
+  xHandle          String?
+  threadsHandle    String?
+  /// 最後のスライドにXとThreadsのアカウント名を載せるか
+  showSocials      Boolean   @default(true)
+  /// 表紙の見出しのフォントID
+  coverFont        String?
+  /// 最後のスライドの固定文言
+  ctaHeadline      String?
+  ctaPill          String?
+  ctaHost          String?
+  recapTitle       String?
+  recapNote        String?
+  footerText       String?
+  /// キャプションの末尾に付ける、記事への案内文({title} が記事のタイトルになる)
+  captionGuide     String?
 }

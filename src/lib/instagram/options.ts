@@ -73,15 +73,124 @@ export function socialsFromProfile(profile: { snsX?: string | null; snsThreads?:
   return { x: handleFromLink(profile.snsX), threads: handleFromLink(profile.snsThreads) };
 }
 
+// ─── 最後のスライドの固定文言・キャプションの案内文 ──────────────────────────────
+
+/** 最後のスライドの固定文言。管理画面の設定で変えられる(空欄は、ここの標準に戻る)。 */
+export interface CtaTexts {
+  /** 大きな見出し */
+  headline: string;
+  /** 見出しの下の、丸い帯の文言 */
+  pill: string;
+  /** サイトのドメイン表示 */
+  host: string;
+  /** まとめの枠の見出し */
+  recapTitle: string;
+  /** まとめの枠の見出しの横の、小さな一言 */
+  recapNote: string;
+  /** 一番下の帯の文言 */
+  footer: string;
+}
+
+export const DEFAULT_CTA_TEXTS: CtaTexts = {
+  headline: "続きはブログで",
+  pill: "プロフィールのリンクから",
+  host: "resilient-cer.com",
+  recapTitle: "今日のまとめ",
+  recapNote: "保存して、あとで見返そう",
+  footer: "保存して、あとで見返してね",
+};
+
+/** 入力できる文字数の上限(はみ出さずに収まる量) */
+export const CTA_TEXT_LIMITS: Record<keyof CtaTexts, number> = { headline: 12, pill: 16, host: 40, recapTitle: 10, recapNote: 20, footer: 24 };
+export const CAPTION_GUIDE_MAX = 300;
+
+/** キャプションの末尾に付ける、記事への案内文の標準。{title} が記事のタイトルになる。 */
+export const DEFAULT_CAPTION_GUIDE = "▼ 詳しい解説は、プロフィールのリンクから\nブログ記事「{title}」";
+
+/** 案内文の {title} を、記事のタイトルに置き換える。 */
+export function applyCaptionGuide(guide: string | null | undefined, articleTitle: string): string {
+  return (guide?.trim() ? guide : DEFAULT_CAPTION_GUIDE)
+    .split("{title}")
+    .join(articleTitle)
+    .replace(/\r\n?/g, "\n")
+    .trim();
+}
+
+// ─── 管理画面の設定 ─────────────────────────────────────────────────────────
+
+/** 管理画面で編集する、スライド・キャプションの設定。空の文字列は「標準を使う」。 */
+export interface InstagramContentSettings {
+  /** 台本を作るAIモデルのID。空なら標準のモデル */
+  aiModel: string;
+  /** XとThreadsのアカウント名(@名前 またはURL)。空ならプロフィールのリンクから取る */
+  xHandle: string;
+  threadsHandle: string;
+  /** 最後のスライドに、アカウント名を載せるか */
+  showSocials: boolean;
+  /** 表紙のフォントID */
+  coverFont: string;
+  ctaHeadline: string;
+  ctaPill: string;
+  ctaHost: string;
+  recapTitle: string;
+  recapNote: string;
+  footerText: string;
+  captionGuide: string;
+}
+
+export const EMPTY_CONTENT_SETTINGS: InstagramContentSettings = {
+  aiModel: "",
+  xHandle: "",
+  threadsHandle: "",
+  showSocials: true,
+  coverFont: "",
+  ctaHeadline: "",
+  ctaPill: "",
+  ctaHost: "",
+  recapTitle: "",
+  recapNote: "",
+  footerText: "",
+  captionGuide: "",
+};
+
+/** 台本づくりの標準のAIモデル(設定が空のとき) */
+export const DEFAULT_AI_MODEL = "gemini-3.6-flash";
+
 // ─── まとめ ─────────────────────────────────────────────────────────────
 
 export interface RenderOptions {
   coverFont: CoverFontId;
   socials: SocialHandles;
+  /** 最後のスライドの固定文言 */
+  texts: CtaTexts;
   /** 表紙だけを描く(フォントの見本づくりなど) */
   onlyCover?: boolean;
 }
 
-export function defaultRenderOptions(profile?: { snsX?: string | null; snsThreads?: string | null }): RenderOptions {
-  return { coverFont: DEFAULT_COVER_FONT, socials: profile ? socialsFromProfile(profile) : {} };
+type Profile = { snsX?: string | null; snsThreads?: string | null };
+
+/**
+ * 管理画面の設定と、記事の筆者のプロフィールから、画像の見た目の設定を決める。
+ * アカウント名は、設定に入れたものを優先し、空ならプロフィールのリンクから取る。設定で「載せない」にしていれば、載せない。
+ */
+export function resolveRenderOptions(settings: Partial<InstagramContentSettings> | null | undefined, profile?: Profile): RenderOptions {
+  const s = { ...EMPTY_CONTENT_SETTINGS, ...(settings ?? {}) };
+  const fromProfile = profile ? socialsFromProfile(profile) : {};
+  const text = (value: string, fallback: string) => (value.trim() ? value.trim() : fallback);
+  return {
+    coverFont: getCoverFont(s.coverFont || DEFAULT_COVER_FONT).id,
+    socials: s.showSocials ? { x: handleFromLink(s.xHandle) ?? fromProfile.x, threads: handleFromLink(s.threadsHandle) ?? fromProfile.threads } : {},
+    texts: {
+      headline: text(s.ctaHeadline, DEFAULT_CTA_TEXTS.headline),
+      pill: text(s.ctaPill, DEFAULT_CTA_TEXTS.pill),
+      host: text(s.ctaHost, DEFAULT_CTA_TEXTS.host),
+      recapTitle: text(s.recapTitle, DEFAULT_CTA_TEXTS.recapTitle),
+      recapNote: text(s.recapNote, DEFAULT_CTA_TEXTS.recapNote),
+      footer: text(s.footerText, DEFAULT_CTA_TEXTS.footer),
+    },
+  };
+}
+
+export function defaultRenderOptions(profile?: Profile): RenderOptions {
+  return resolveRenderOptions(null, profile);
 }

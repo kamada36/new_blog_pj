@@ -5,10 +5,11 @@ import { deleteFileFromR2, getPublicUrl, putObjectToR2 } from "@/lib/r2";
 import { generateInstagramScript, type InstagramArticleSource } from "./generate";
 import { CAPTION_MAX_CHARS, countChars, IG_VARIANT_NUMBERS, normalizeCaption, type IgStatus } from "./format";
 import { scriptRenderHash } from "./hash";
-import { defaultRenderOptions, type RenderOptions } from "./options";
+import { getModel } from "@/lib/ai/models";
+import { DEFAULT_AI_MODEL, resolveRenderOptions, type InstagramContentSettings, type RenderOptions } from "./options";
 import { pickNextSlots } from "./schedule";
 import { buildCaption, parseScript, scriptSchema, type InstagramScript } from "./script";
-import { getInstagramSettings } from "./settings";
+import { getInstagramSettings, loadContentSettings } from "./settings";
 
 // Instagram投稿の台本・画像・承認の保存まわり。投稿そのもの(Instagram APIの呼び出し)は publish.ts。
 
@@ -108,16 +109,22 @@ export async function listArticleOptions(): Promise<{ id: string; title: string;
 
 const AUTHOR_SELECT = { select: { snsX: true, snsThreads: true } } as const;
 
-/** 記事の筆者のプロフィール(XとThreadsのリンク)から、画像の見た目の設定を作る。 */
-export function renderOptionsFor(author: { snsX: string | null; snsThreads: string | null }): RenderOptions {
-  return defaultRenderOptions(author);
+/** 管理画面の設定と、記事の筆者のプロフィール(XとThreadsのリンク)から、画像の見た目の設定を作る。 */
+export function renderOptionsFor(settings: InstagramContentSettings, author: { snsX: string | null; snsThreads: string | null }): RenderOptions {
+  return resolveRenderOptions(settings, author);
+}
+
+/** 台本を作るAIモデル: 指定があればそれ、無ければ設定、それも無ければ標準。カタログに無いIDは使わない。 */
+function chooseModel(requested: string | undefined, settings: InstagramContentSettings): string {
+  for (const id of [requested, settings.aiModel]) if (id && getModel(id)) return id;
+  return DEFAULT_AI_MODEL;
 }
 
 /** 描いた画像をR2へ保存し、投稿に記録する。以前の画像は(残っていれば)消す。 */
 async function renderAndSave(postId: string, script: InstagramScript): Promise<void> {
   const owner = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { article: { select: { author: AUTHOR_SELECT } } } });
   if (!owner) throw new Error("投稿が見つかりませんでした。");
-  const options = renderOptionsFor(owner.article.author);
+  const options = renderOptionsFor(await loadContentSettings(), owner.article.author);
 
   // 画像処理のライブラリは大きいので、実際に描くときだけ読み込む
   const { renderSlides } = await import("./render");
@@ -147,7 +154,7 @@ async function renderAndSave(postId: string, script: InstagramScript): Promise<v
 }
 
 /** 記事から台本を作り、画像まで描いて、「承認待ち」の投稿として保存する。 */
-export async function createDraft(articleId: string, variant: number): Promise<{ id: string }> {
+export async function createDraft(articleId: string, variant: number, modelId?: string): Promise<{ id: string }> {
   const article = await prisma.article.findUnique({ where: { id: articleId }, select: { id: true, status: true, ...SOURCE_SELECT } });
   if (!article) throw new Error("記事が見つかりませんでした。");
   if (article.status !== "published") throw new Error("公開中の記事だけが対象です。");
@@ -156,9 +163,11 @@ export async function createDraft(articleId: string, variant: number): Promise<{
     throw new Error("この記事のこの切り口は、すでに作成済みです。");
   }
 
-  const script = await generateInstagramScript(toSource(article), variant);
+  const settings = await loadContentSettings();
+  const model = chooseModel(modelId, settings);
+  const script = await generateInstagramScript(toSource(article), variant, model);
   const post = await prisma.instagramPost.create({
-    data: { articleId, variant, script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, article.title) },
+    data: { articleId, variant, script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, article.title, settings.captionGuide), aiModel: model },
     select: { id: true },
   });
   try {
@@ -172,7 +181,7 @@ export async function createDraft(articleId: string, variant: number): Promise<{
 }
 
 /** 同じ記事・同じ切り口で、台本から作り直す(承認前の投稿だけ)。 */
-export async function regenerateScript(postId: string): Promise<void> {
+export async function regenerateScript(postId: string, modelId?: string): Promise<void> {
   const post = await prisma.instagramPost.findUnique({
     where: { id: postId },
     select: { id: true, variant: true, status: true, article: { select: { ...SOURCE_SELECT } } },
@@ -180,10 +189,12 @@ export async function regenerateScript(postId: string): Promise<void> {
   if (!post) throw new Error("投稿が見つかりませんでした。");
   if (post.status !== "draft" && post.status !== "error" && post.status !== "skipped") throw new Error("承認前の投稿だけ、作り直せます。");
 
-  const script = await generateInstagramScript(toSource(post.article), post.variant);
+  const settings = await loadContentSettings();
+  const model = chooseModel(modelId, settings);
+  const script = await generateInstagramScript(toSource(post.article), post.variant, model);
   await prisma.instagramPost.update({
     where: { id: postId },
-    data: { script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, post.article.title), status: "draft", errorMessage: null, scheduledAt: null, creationId: null },
+    data: { script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, post.article.title, settings.captionGuide), aiModel: model, status: "draft", errorMessage: null, scheduledAt: null, creationId: null },
   });
   await renderAndSave(postId, script);
 }
@@ -252,6 +263,7 @@ async function takenTimes(excludeIds: string[]): Promise<Date[]> {
 /** 承認する。連携済みで、画像が最新の投稿だけが対象。投稿日時は、設定の曜日・時間帯から、空いている日を順に自動で割り当てる。 */
 export async function approvePosts(ids: string[]): Promise<ApproveResult> {
   const settings = await getInstagramSettings();
+  const content = settings.content;
   if (!settings.connected) {
     return { approved: 0, rejected: ids.map((id) => ({ id, reason: "Instagramが未連携です。ページ上部の「Instagram連携」でアクセストークンを登録してください。" })) };
   }
@@ -268,7 +280,7 @@ export async function approvePosts(ids: string[]): Promise<ApproveResult> {
     const script = parseScript(post.script);
     const urls = stringList(post.slideUrls);
     if (post.status !== "draft" && post.status !== "skipped") rejected.push({ id: post.id, reason: "承認待ち・スキップの投稿だけ、承認できます。" });
-    else if (!script || urls.length < 2 || post.renderHash !== scriptRenderHash(script, renderOptionsFor(post.article.author))) rejected.push({ id: post.id, reason: "画像が最新ではありません。「画像を作り直す」を実行してください。" });
+    else if (!script || urls.length < 2 || post.renderHash !== scriptRenderHash(script, renderOptionsFor(content, post.article.author))) rejected.push({ id: post.id, reason: "画像が最新ではありません。「画像を作り直す」を実行してください。" });
     else if (countChars(post.caption) > CAPTION_MAX_CHARS) rejected.push({ id: post.id, reason: `キャプションが${CAPTION_MAX_CHARS}文字を超えています。` });
     else ok.push(post.id);
   }

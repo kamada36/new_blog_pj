@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { EMOTIONS } from "@/lib/ai/emotions";
+import { MODELS, getModel } from "@/lib/ai/models";
 import { CAPTION_MAX_CHARS, countChars, IG_STATUS_LABELS, igVariantLabel, isIgStatus, type IgStatus } from "@/lib/instagram/format";
 import { type InstagramScript, type InstagramSlide } from "@/lib/instagram/script";
 import {
@@ -36,6 +37,8 @@ export interface InstagramPostRow {
   permalink: string | null;
   errorMessage: string | null;
   attempts: number;
+  /** この台本を作ったAIモデルのID */
+  aiModel: string | null;
 }
 
 const BUTTON =
@@ -260,12 +263,14 @@ function Editor({ post, onDone, onError }: { post: InstagramPostRow; onDone: () 
 function PostCard({
   post,
   connected,
+  defaultModel,
   selected,
   onToggle,
   onNotice,
 }: {
   post: InstagramPostRow;
   connected: boolean;
+  defaultModel: string;
   selected: boolean;
   onToggle: () => void;
   onNotice: (notice: { kind: "ok" | "error"; text: string } | null) => void;
@@ -274,6 +279,7 @@ function PostCard({
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [when, setWhen] = useState(post.scheduledInput);
+  const [regenModel, setRegenModel] = useState(post.aiModel && getModel(post.aiModel) ? post.aiModel : defaultModel);
 
   const status: IgStatus = isIgStatus(post.status) ? post.status : "draft";
   const canEdit = status !== "posted" && status !== "publishing" && post.script !== null;
@@ -340,6 +346,7 @@ function PostCard({
             {post.scheduledLabel && status !== "posted" && <span className="font-semibold text-accent-dark">投稿予定 {post.scheduledLabel}</span>}
             {post.postedLabel && <span className="text-foreground-muted">投稿 {post.postedLabel}</span>}
             {post.stale && <span className="font-semibold text-red-600">画像が最新ではありません</span>}
+            {post.aiModel && <span className="text-foreground-muted">台本: {getModel(post.aiModel)?.name ?? post.aiModel}</span>}
           </div>
           <a href={post.articleUrl} target="_blank" rel="noreferrer" className="mt-1 block text-sm font-bold hover:text-accent-dark hover:underline">
             {post.title}
@@ -424,10 +431,19 @@ function PostCard({
           </button>
         )}
         {(status === "draft" || status === "skipped" || status === "error") && (
+          <select value={regenModel} onChange={(e) => setRegenModel(e.target.value)} disabled={busy} aria-label="作り直しに使うAIモデル" className="max-w-[12rem] rounded-full border border-border bg-surface px-2 py-1 text-xs">
+            {MODELS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        )}
+        {(status === "draft" || status === "skipped" || status === "error") && (
           <button
             type="button"
             disabled={busy}
-            onClick={() => window.confirm("台本をAIで作り直します(編集した内容は失われます)。よろしいですか?") && run(() => regenerateInstagramScriptAction(post.id), "台本を作り直しました。")}
+            onClick={() => window.confirm("台本をAIで作り直します(編集した内容は失われます)。よろしいですか?") && run(() => regenerateInstagramScriptAction(post.id, regenModel), "台本を作り直しました。")}
             className={BUTTON}
           >
             台本から作り直す
@@ -451,7 +467,7 @@ function PostCard({
 
 // ─── 一覧 ───────────────────────────────────────────────────────────────
 
-export function PostCards({ posts, connected }: { posts: InstagramPostRow[]; connected: boolean }) {
+export function PostCards({ posts, connected, defaultModel }: { posts: InstagramPostRow[]; connected: boolean; defaultModel: string }) {
   const router = useRouter();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -512,7 +528,7 @@ export function PostCards({ posts, connected }: { posts: InstagramPostRow[]; con
       ) : (
         <ul className="flex flex-col gap-4">
           {posts.map((post) => (
-            <PostCard key={`${post.id}-${post.slideUrls[0] ?? ""}-${post.status}`} post={post} connected={connected} selected={selected.has(post.id)} onToggle={() => toggle(post.id)} onNotice={setNotice} />
+            <PostCard key={`${post.id}-${post.slideUrls[0] ?? ""}-${post.status}`} post={post} connected={connected} defaultModel={defaultModel} selected={selected.has(post.id)} onToggle={() => toggle(post.id)} onNotice={setNotice} />
           ))}
         </ul>
       )}

@@ -5,7 +5,7 @@ import { loadDefaultJapaneseParser } from "budoux";
 import { resolveEmotionImageUrl, type BalloonCharacter, type Emotion } from "@/lib/ai/emotions";
 import { withJfifHeader } from "@/lib/ogp/render";
 import { SLIDE_HEIGHT, SLIDE_WIDTH } from "./format";
-import { getCoverFont, type CoverFont, type RenderOptions, type SocialHandles } from "./options";
+import { getCoverFont, type CoverFont, type CtaTexts, type RenderOptions, type SocialHandles } from "./options";
 import type { CompareSlide, InstagramScript, PointSlide, QaSlide, Speaker } from "./script";
 
 /**
@@ -37,7 +37,6 @@ const COLOR = {
 
 const BRAND_MAIN = "Resilient-cer";
 const BRAND_SUB = "cafe";
-const SITE_HOST = "resilient-cer.com";
 const FETCH_TIMEOUT_MS = 8000;
 
 // ─── 素材の取得(フォント・キャラクター画像) ────────────────────────────────
@@ -502,7 +501,7 @@ function QaPage({ slide, n, page, total, images }: { slide: QaSlide; n: number; 
   );
 }
 
-function CtaPage({ script, page, total, images, socials }: { script: InstagramScript; page: number; total: number; images: Images; socials: SocialHandles }) {
+function CtaPage({ script, page, total, images, socials, texts }: { script: InstagramScript; page: number; total: number; images: Images; socials: SocialHandles; texts: CtaTexts }) {
   const accounts = [
     { label: "X", handle: socials.x },
     { label: "Threads", handle: socials.threads },
@@ -520,8 +519,8 @@ function CtaPage({ script, page, total, images, socials }: { script: InstagramSc
         {compact && (
           <div style={{ display: "flex", flexDirection: "column", width: "100%", padding: "24px 36px 26px", gap: 14, background: COLOR.surface, border: `4px solid ${COLOR.border}`, borderRadius: 36, boxShadow: "0 6px 18px rgba(46, 34, 32, 0.06)" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div style={{ display: "flex", padding: "4px 20px", borderRadius: 9999, background: COLOR.coffee, color: COLOR.surface, fontSize: 30, fontWeight: 900 }}>今日のまとめ</div>
-              <div style={{ display: "flex", fontSize: 28, fontWeight: 700, color: COLOR.muted }}>保存して、あとで見返そう</div>
+              <div style={{ display: "flex", padding: "4px 20px", borderRadius: 9999, background: COLOR.coffee, color: COLOR.surface, fontSize: 30, fontWeight: 900 }}>{texts.recapTitle}</div>
+              <div style={{ display: "flex", fontSize: 28, fontWeight: 700, color: COLOR.muted }}>{texts.recapNote}</div>
             </div>
             {recap.map((item, i) => (
               <div key={i} style={{ display: "flex", alignItems: "center", gap: 20 }}>
@@ -531,9 +530,9 @@ function CtaPage({ script, page, total, images, socials }: { script: InstagramSc
             ))}
           </div>
         )}
-        <div style={{ display: "flex", marginTop: compact ? 26 : 0, fontSize: compact ? 62 : 84, fontWeight: 900, lineHeight: 1.25, background: `linear-gradient(transparent 64%, ${COLOR.accentSoft} 64%)` }}>続きはブログで</div>
-        <div style={{ display: "flex", marginTop: compact ? 10 : accounts.length > 0 ? 26 : 34, padding: compact ? "14px 40px" : "20px 44px", borderRadius: 9999, background: COLOR.accent, color: COLOR.surface, fontSize: compact ? 40 : 48, fontWeight: 900 }}>プロフィールのリンクから</div>
-        <div style={{ display: "flex", marginTop: compact ? 8 : accounts.length > 0 ? 18 : 32, fontSize: compact ? 32 : 40, fontWeight: 700, color: COLOR.muted }}>{SITE_HOST}</div>
+        <div style={{ display: "flex", marginTop: compact ? 26 : 0, fontSize: compact ? 62 : 84, fontWeight: 900, lineHeight: 1.25, background: `linear-gradient(transparent 64%, ${COLOR.accentSoft} 64%)` }}>{texts.headline}</div>
+        <div style={{ display: "flex", marginTop: compact ? 10 : accounts.length > 0 ? 26 : 34, padding: compact ? "14px 40px" : "20px 44px", borderRadius: 9999, background: COLOR.accent, color: COLOR.surface, fontSize: compact ? 40 : 48, fontWeight: 900 }}>{texts.pill}</div>
+        <div style={{ display: "flex", marginTop: compact ? 8 : accounts.length > 0 ? 18 : 32, fontSize: compact ? 32 : 40, fontWeight: 700, color: COLOR.muted }}>{texts.host}</div>
         {/* X・Threadsのアカウント名(文字だけ。画像のリンクは押せないため、検索してもらう。他社のロゴは使わない) */}
         {accounts.length > 0 && (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginTop: compact ? 12 : 16, gap: 10 }}>
@@ -562,7 +561,7 @@ function CtaPage({ script, page, total, images, socials }: { script: InstagramSc
         <Avatar src={images.ctaAiko} size={avatar} />
       </div>
       <div style={{ position: "absolute", left: 0, right: 0, bottom: compact ? 30 : 52, display: "flex", justifyContent: "center", fontSize: compact ? 36 : 38, fontWeight: 900, color: COLOR.accentSoft }}>
-        {compact ? "保存して、あとで見返してね" : "フォロー・保存もおねがいします"}
+        {texts.footer}
       </div>
     </Frame>
   );
@@ -573,19 +572,17 @@ function CtaPage({ script, page, total, images, socials }: { script: InstagramSc
 const KIND_LABEL = { point: "要点まとめ", compare: "NG → OK", qa: "Q & A" } as const;
 
 /** 台本に出てくる文字すべて(フォントに入れる文字の洗い出し用)。固定の文言も含める。 */
-function allText(script: InstagramScript, socials: SocialHandles): string {
+function allText(script: InstagramScript, socials: SocialHandles, texts: CtaTexts): string {
   const parts: string[] = [
     script.hook.title,
     script.hook.sub,
     script.hook.kicker ?? "",
     script.cta.line,
     ...(script.cta.recap ?? []),
-    "今日のまとめ保存して、あとで見返そう保存して、あとで見返してね",
     "要点まとめNG → OKQ & A |",
     "スワイプして続きを見る",
-    "続きはブログでプロフィールのリンクからフォロー・保存もおねがいします",
     "アイコの素朴な疑問",
-    SITE_HOST,
+    ...Object.values(texts),
     "ほかのSNSでも発信中XThreads",
     socials.x ?? "",
     socials.threads ?? "",
@@ -615,7 +612,7 @@ export async function renderSlides(script: InstagramScript, options: RenderOptio
   const kind = script.slides[0]?.type ?? "point";
 
   const coverFont = getCoverFont(options.coverFont);
-  const fonts = await loadFonts(allText(script, options.socials), { text: script.hook.title, font: coverFont });
+  const fonts = await loadFonts(allText(script, options.socials, options.texts), { text: script.hook.title, font: coverFont });
 
   // 画像は、同じものを何度も取らないよう、使う組み合わせごとに1回だけ取る
   const cache = new Map<string, Promise<string>>();
@@ -651,7 +648,7 @@ export async function renderSlides(script: InstagramScript, options: RenderOptio
     else if (slide.type === "compare") pages.push(<ComparePage key={i} slide={slide} {...props} />);
     else pages.push(<QaPage key={i} slide={slide} {...props} />);
   });
-  if (!options.onlyCover) pages.push(<CtaPage key="cta" script={script} page={total} total={total} images={images} socials={options.socials} />);
+  if (!options.onlyCover) pages.push(<CtaPage key="cta" script={script} page={total} total={total} images={images} socials={options.socials} texts={options.texts} />);
 
   const out: Buffer[] = [];
   for (const page of pages) out.push(await toJpeg(page, fonts));

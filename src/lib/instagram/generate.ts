@@ -1,7 +1,8 @@
 import "server-only";
 import { extractJsonFromText } from "@/lib/ai/json";
 import { markdownToPlainText } from "@/lib/ai/markdown";
-import { DEFAULT_REWRITE_MODEL } from "@/lib/ai/models";
+import { getModel } from "@/lib/ai/models";
+import { DEFAULT_AI_MODEL } from "./options";
 import { generateShortText } from "@/lib/ai/provider";
 import { extractHeadings } from "@/lib/toc";
 import { IG_VARIANTS, igSlideTypeForVariant } from "./format";
@@ -10,10 +11,12 @@ import { scriptSchema, type InstagramScript } from "./script";
 // 記事の紹介投稿(Instagram)の台本をAIで作る。台本はJSON(script.ts)で、画像(render.tsx)とキャプションはそこから決まる。
 // 件数が少ない下処理なので、SNS投稿文と同じ安価な標準モデルに固定する。リンク(URL)はAIには書かせない。
 
-const INSTAGRAM_MODEL = DEFAULT_REWRITE_MODEL;
+/** 台本づくりの標準のAIモデル(管理画面の設定、または作成時の指定で変えられる) */
+const FALLBACK_MODEL = DEFAULT_AI_MODEL;
 /** 本文の何文字までをAIに渡すか。スライドの材料としては、冒頭と見出しで十分 */
 const BODY_CHARS = 5000;
-const MAX_ATTEMPTS = 2;
+// 文字数の上限を守れないモデルもあるため(モデルを選んで比べられる)、3回まで、直す点を具体的に伝えて作り直す
+const MAX_ATTEMPTS = 3;
 
 /** 表紙の表情の候補(キャラクターごと)。毎回同じ表情にならないよう、呼び出しのたびに、ここからランダムに数個だけAIへ渡す。 */
 const COVER_EMOTION_POOL = {
@@ -128,8 +131,8 @@ export function parseScriptText(text: string, variant: number): InstagramScript 
   }
   const parsed = scriptSchema.safeParse(json);
   if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new Error(`台本の形式が正しくありません(${issue.path.join(".") || "全体"}: ${issue.message})。`);
+    const issues = parsed.error.issues.slice(0, 6).map((i) => `${i.path.join(".") || "全体"}: ${i.message}`);
+    throw new Error(`台本の形式が正しくありません(${issues.join(" / ")})。文字数の上限を超えた項目は、内容を絞って短くしてください。`);
   }
   if (parsed.data.slides.length < 4) throw new Error("本編のスライドは4〜6枚にしてください。");
   if (!parsed.data.cta.recap || parsed.data.cta.recap.length < 2) throw new Error("cta.recap(まとめ)を2〜3個入れてください。");
@@ -142,13 +145,15 @@ export function parseScriptText(text: string, variant: number): InstagramScript 
 }
 
 /** 記事から、指定した切り口の台本を作る。形式が合わなければ、直す点を伝えて1度だけ作り直す。 */
-export async function generateInstagramScript(article: InstagramArticleSource, variant: number): Promise<InstagramScript> {
+export async function generateInstagramScript(article: InstagramArticleSource, variant: number, modelId?: string): Promise<InstagramScript> {
+  // 不明なモデルIDは使わず、標準のモデルにする
+  const model = modelId && getModel(modelId) ? modelId : FALLBACK_MODEL;
   let retryNote: string | undefined;
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const { system, prompt } = buildPrompts(article, variant, retryNote);
-    const text = await generateShortText(INSTAGRAM_MODEL, system, prompt);
+    const text = await generateShortText(model, system, prompt);
     try {
       return parseScriptText(text, variant);
     } catch (error) {

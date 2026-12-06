@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { contentPath } from "@/lib/slug";
 import { IG_STATUS_LABELS } from "@/lib/instagram/format";
 import { scriptRenderHash } from "@/lib/instagram/hash";
-import { defaultRenderOptions } from "@/lib/instagram/options";
+import { resolveRenderOptions, socialsFromProfile, DEFAULT_AI_MODEL } from "@/lib/instagram/options";
 import { formatJst, toJstInputValue } from "@/lib/instagram/schedule";
 import { parseScript } from "@/lib/instagram/script";
 import { getInstagramSettings } from "@/lib/instagram/settings";
@@ -12,6 +12,7 @@ import { getInstagramStats, listArticleOptions } from "@/lib/instagram/store";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { GeneratePanel } from "./GeneratePanel";
 import { PostCards, type InstagramPostRow } from "./PostCards";
+import { SettingsPanel } from "./SettingsPanel";
 
 // 台本の作成(Server Action)は、AIと画像の処理で時間がかかる。Netlifyの関数は60秒で打ち切られるため、1回の呼び出しで1件だけ作る。
 export const maxDuration = 300;
@@ -43,10 +44,11 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
   const orderBy: Prisma.InstagramPostOrderByWithRelationInput[] =
     filter === "approved" ? [{ scheduledAt: "asc" }] : filter === "posted" ? [{ postedAt: "desc" }] : [{ createdAt: "desc" }];
 
-  const [stats, settings, articleOptions, total, rows] = await Promise.all([
+  const [stats, settings, articleOptions, profile, total, rows] = await Promise.all([
     getInstagramStats(),
     getInstagramSettings(),
     listArticleOptions(),
+    prisma.user.findFirst({ orderBy: { createdAt: "asc" }, select: { snsX: true, snsThreads: true } }),
     prisma.instagramPost.count({ where }),
     prisma.instagramPost.findMany({
       where,
@@ -66,6 +68,7 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
         permalink: true,
         errorMessage: true,
         attempts: true,
+        aiModel: true,
         article: { select: { title: true, slug: true, author: { select: { snsX: true, snsThreads: true } } } },
       },
     }),
@@ -85,13 +88,14 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
       caption: row.caption,
       slideUrls,
       /** 台本が変わったのに、画像が描き直されていない */
-      stale: !script || slideUrls.length === 0 || row.renderHash !== scriptRenderHash(script, defaultRenderOptions(row.article.author)),
+      stale: !script || slideUrls.length === 0 || row.renderHash !== scriptRenderHash(script, resolveRenderOptions(settings.content, row.article.author)),
       scheduledLabel: row.scheduledAt ? formatJst(row.scheduledAt) : null,
       scheduledInput: row.scheduledAt ? toJstInputValue(row.scheduledAt) : "",
       postedLabel: row.postedAt ? formatJst(row.postedAt) : null,
       permalink: row.permalink,
       errorMessage: row.errorMessage,
       attempts: row.attempts,
+      aiModel: row.aiModel,
     };
   });
 
@@ -140,7 +144,8 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
           frameStart={settings.frame.start}
           frameEnd={settings.frame.end}
         />
-        <GeneratePanel articles={articleOptions} />
+        <SettingsPanel initial={settings.content} profileHandles={socialsFromProfile(profile ?? {})} />
+        <GeneratePanel articles={articleOptions} defaultModel={settings.content.aiModel || DEFAULT_AI_MODEL} />
       </div>
 
       <h2 className="mt-8 text-sm font-bold">投稿の一覧</h2>
@@ -159,7 +164,7 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
       </nav>
       <p className="mt-3 text-xs text-foreground-muted">{total}件</p>
 
-      <PostCards posts={posts} connected={settings.connected} />
+      <PostCards posts={posts} connected={settings.connected} defaultModel={settings.content.aiModel || DEFAULT_AI_MODEL} />
 
       {totalPages > 1 && (
         <nav className="mt-6 flex items-center justify-center gap-4 text-sm">

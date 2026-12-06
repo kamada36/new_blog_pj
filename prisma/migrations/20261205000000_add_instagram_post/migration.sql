@@ -15,6 +15,7 @@ CREATE TABLE "InstagramPost" (
     "postedAt" TIMESTAMP(3),
     "errorMessage" TEXT,
     "attempts" INTEGER NOT NULL DEFAULT 0,
+    "aiModel" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
     "articleId" TEXT NOT NULL,
@@ -32,6 +33,18 @@ CREATE TABLE "InstagramSetting" (
     "accessToken" TEXT,
     "tokenExpiresAt" TIMESTAMP(3),
     "tokenRefreshedAt" TIMESTAMP(3),
+    "aiModel" TEXT,
+    "xHandle" TEXT,
+    "threadsHandle" TEXT,
+    "showSocials" BOOLEAN NOT NULL DEFAULT true,
+    "coverFont" TEXT,
+    "ctaHeadline" TEXT,
+    "ctaPill" TEXT,
+    "ctaHost" TEXT,
+    "recapTitle" TEXT,
+    "recapNote" TEXT,
+    "footerText" TEXT,
+    "captionGuide" TEXT,
 
     CONSTRAINT "InstagramSetting_pkey" PRIMARY KEY ("id")
 );
