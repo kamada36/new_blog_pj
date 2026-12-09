@@ -1,6 +1,6 @@
 import { publishDuePosts } from "../../src/lib/instagram/publish";
 
-// Netlifyの定期実行の関数(10分おき)。投稿予定の時刻を過ぎた、承認済みのInstagram投稿を、1件だけ投稿する。
+// Netlifyの定期実行の関数(30分おき)。投稿予定の時刻を過ぎた、承認済みのInstagram投稿を、1件だけ投稿する。
 // 実体は scripts/build-netlify-functions.mjs が、このファイルを依存ごと1つのファイルにまとめて
 // netlify/functions/instagram-publish-scheduled.mjs へ出力する(Gitには入れない)。
 // 定期実行の関数は約30秒で打ち切られるため、1回の処理は24秒までにして、終わらなかった分は次の実行が続きから再開する。
@@ -19,4 +19,5 @@ export default async function handler(): Promise<Response> {
   }
 }
 
-export const config = { schedule: "*/10 * * * *" };
+// 頻度を上げるほど、Netlifyの利用量(クレジット)が増える。投稿は1日1件までで、予定の時刻から30分以内に出れば十分なため、30分おきにしている。
+export const config = { schedule: "*/30 * * * *" };

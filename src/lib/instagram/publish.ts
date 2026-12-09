@@ -11,14 +11,15 @@ import {
 import { parseScript } from "./script";
 import { refreshTokenIfNeeded, requireConnection } from "./settings";
 
-// 承認済みの投稿を、Instagramへ投稿する。Netlifyの定期実行(10分おき)と、管理画面の「今すぐ投稿」から呼ぶ。
+// 承認済みの投稿を、Instagramへ投稿する。Netlifyの定期実行(30分おき)と、管理画面の「今すぐ投稿」から呼ぶ。
 //
 // 定期実行の関数は約30秒で打ち切られるため、1回の実行で投稿するのは1件までとし、途中の状態(creationId)をDBに残して、
 // 時間切れなら次の実行が続きから再開する。同じコンテナは2度投稿できないので、再開・再試行で二重投稿にはならない。
 
 /** 失敗しても、この回数までは自動で再試行する(通信の不調など、一時的な失敗だけ) */
 const MAX_ATTEMPTS = 3;
-const RETRY_DELAY_MS = 10 * 60 * 1000;
+// 定期実行の間隔(30分)に合わせる。短くしても、次の実行まで待つことになる
+const RETRY_DELAY_MS = 30 * 60 * 1000;
 /** 「投稿中」のまま、これより長く動きが無ければ、関数が途中で打ち切られたとみなして、続きから再開する */
 const STALE_PUBLISHING_MS = 5 * 60 * 1000;
 /** コンテナの処理を待つ時間の上限。残りの時間と合わせて決める */
@@ -102,13 +103,22 @@ export async function publishPost(postId: string, budgetMs: number): Promise<Pub
 /** 投稿予定の時刻を過ぎた承認済みの投稿を、1件投稿する。定期実行から呼ぶ。 */
 export async function publishDuePosts(budgetMs: number): Promise<PublishOutcome> {
   const now = new Date();
-  await refreshTokenIfNeeded(now);
 
-  // 途中で打ち切られて「投稿中」のまま残ったものを、再開できる状態へ戻す
-  const stale = await prisma.instagramPost.findMany({
-    where: { status: "publishing", updatedAt: { lt: new Date(now.getTime() - STALE_PUBLISHING_MS) } },
-    select: { id: true, attempts: true },
-  });
+  // 何もすることが無い回が大半なので、その回の実行時間(=Netlifyの利用量)を短くするため、3つの確認を並行して行う
+  // (Netlifyの関数と、DBの間は遠く、1回の問い合わせに時間がかかる)。
+  const [, stale, due] = await Promise.all([
+    refreshTokenIfNeeded(now),
+    // 途中で打ち切られて「投稿中」のまま残ったものを、再開できる状態へ戻すための確認
+    prisma.instagramPost.findMany({
+      where: { status: "publishing", updatedAt: { lt: new Date(now.getTime() - STALE_PUBLISHING_MS) } },
+      select: { id: true, attempts: true },
+    }),
+    prisma.instagramPost.findFirst({
+      where: { status: "approved", scheduledAt: { lte: now } },
+      orderBy: { scheduledAt: "asc" },
+      select: { id: true },
+    }),
+  ]);
   for (const s of stale) {
     if (s.attempts + 1 >= MAX_ATTEMPTS) {
       await prisma.instagramPost.update({ where: { id: s.id }, data: { status: "error", attempts: s.attempts + 1, errorMessage: "投稿の途中で処理が止まりました。Instagramに投稿されていないか確認してから、再試行してください。" } });
@@ -117,11 +127,6 @@ export async function publishDuePosts(budgetMs: number): Promise<PublishOutcome>
     }
   }
 
-  const due = await prisma.instagramPost.findFirst({
-    where: { status: "approved", scheduledAt: { lte: now } },
-    orderBy: { scheduledAt: "asc" },
-    select: { id: true },
-  });
   if (!due) return { kind: "none" };
   return publishPost(due.id, budgetMs);
 }

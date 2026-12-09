@@ -11,8 +11,8 @@
   # Next.js 16 は Node.js 20.9 以上が必要。ビルドで使うバージョンを明示して固定する。
   NODE_VERSION = "22"
 
-# Instagramの自動投稿(承認済みの投稿を、予定の時刻に1件ずつ投稿する)。10分おきに実行される定期実行の関数。
+# Instagramの自動投稿(承認済みの投稿を、予定の時刻に1件ずつ投稿する)。30分おきに実行される定期実行の関数。
 # 関数の実体は scripts/build-netlify-functions.mjs が出力する(netlify/functions-src/instagram-publish-scheduled.ts)。
 # 定期実行は、本番(公開中)のデプロイだけで動く。
 [functions."instagram-publish-scheduled"]
-  schedule = "*/10 * * * *"
+  schedule = "*/30 * * * *"
