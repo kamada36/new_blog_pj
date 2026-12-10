@@ -46,7 +46,7 @@ const BUTTON =
 const PRIMARY_BUTTON =
   "rounded-full bg-accent px-3 py-1 text-xs font-semibold text-accent-contrast hover:bg-accent-dark disabled:opacity-50";
 const DANGER_BUTTON = "rounded-full border border-red-200 px-3 py-1 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50";
-const INPUT = "w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-sm outline-none focus:border-accent";
+const INPUT = "w-full rounded-lg border border-border bg-surface px-3 py-1.5 text-base outline-none sm:text-sm focus:border-accent";
 
 const STATUS_CLASS: Record<IgStatus, string> = {
   draft: "bg-surface-muted text-foreground-muted",
@@ -398,7 +398,7 @@ function PostCard({
         )}
         {status === "approved" && (
           <>
-            <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} className="rounded-lg border border-border bg-surface px-2 py-1 text-xs" />
+            <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} className="rounded-lg border border-border bg-surface px-2 py-1 text-base sm:text-xs" />
             <button type="button" disabled={busy || when === post.scheduledInput || when === ""} onClick={() => run(() => rescheduleInstagramAction({ id: post.id, scheduledAt: when }), "投稿予定を変更しました。")} className={BUTTON}>
               日時を変更
             </button>
@@ -431,7 +431,7 @@ function PostCard({
           </button>
         )}
         {(status === "draft" || status === "skipped" || status === "error") && (
-          <select value={regenModel} onChange={(e) => setRegenModel(e.target.value)} disabled={busy} aria-label="作り直しに使うAIモデル" className="max-w-[12rem] rounded-full border border-border bg-surface px-2 py-1 text-xs">
+          <select value={regenModel} onChange={(e) => setRegenModel(e.target.value)} disabled={busy} aria-label="作り直しに使うAIモデル" className="max-w-[12rem] rounded-full border border-border bg-surface px-2 py-1 text-base sm:text-xs">
             {MODELS.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}

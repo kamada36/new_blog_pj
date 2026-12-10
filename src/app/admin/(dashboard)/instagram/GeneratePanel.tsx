@@ -10,7 +10,7 @@ const BUTTON =
   "rounded-full border border-border px-4 py-1.5 text-xs font-semibold hover:border-accent hover:text-accent-dark disabled:opacity-50";
 const PRIMARY_BUTTON =
   "rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-accent-contrast hover:bg-accent-dark disabled:opacity-50";
-const INPUT = "rounded-lg border border-border bg-surface px-3 py-1.5 text-sm outline-none focus:border-accent";
+const INPUT = "rounded-lg border border-border bg-surface px-3 py-1.5 text-base outline-none sm:text-sm focus:border-accent";
 
 type ArticleOption = { id: string; title: string; usedVariants: number[] };
 

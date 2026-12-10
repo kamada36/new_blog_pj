@@ -9,7 +9,7 @@ const BUTTON =
   "rounded-full border border-border px-4 py-1.5 text-xs font-semibold hover:border-accent hover:text-accent-dark disabled:opacity-50";
 const PRIMARY_BUTTON =
   "rounded-full bg-accent px-4 py-1.5 text-xs font-semibold text-accent-contrast hover:bg-accent-dark disabled:opacity-50";
-const INPUT = "rounded-lg border border-border bg-surface px-3 py-1.5 text-sm outline-none focus:border-accent";
+const INPUT = "rounded-lg border border-border bg-surface px-3 py-1.5 text-base outline-none sm:text-sm focus:border-accent";
 
 /** Instagram連携(アクセストークンの登録)と、自動投稿する曜日・時間帯の設定。 */
 export function ConnectionPanel({
@@ -124,7 +124,7 @@ export function ConnectionPanel({
               {label}
             </label>
           ))}
-          <span className="mx-2 text-xs text-foreground-muted">|</span>
+          <span className="mx-2 hidden text-xs text-foreground-muted sm:inline">|</span>
           <input type="time" value={start} onChange={(e) => setStart(e.target.value)} className={INPUT} />
           <span className="text-xs">〜</span>
           <input type="time" value={end} onChange={(e) => setEnd(e.target.value)} className={INPUT} />
