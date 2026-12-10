@@ -411,7 +411,7 @@ function PostCard({
           </>
         )}
         {status === "error" && (
-          <button type="button" disabled={busy} onClick={() => run(() => retryInstagramAction(post.id), "再試行を予約しました。30分以内に投稿されます。")} className={PRIMARY_BUTTON}>
+          <button type="button" disabled={busy} onClick={() => run(() => retryInstagramAction(post.id), "再試行を予約しました。1時間以内に投稿されます。")} className={PRIMARY_BUTTON}>
             再試行
           </button>
         )}
