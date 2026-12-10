@@ -1,4 +1,4 @@
-// Netlifyのバックグラウンド関数(AIジョブの実行)を、依存ごと1つのファイルにまとめる。
+// Netlifyの関数(AIジョブを動かすバックグラウンド関数・Instagramの定期投稿)を、依存ごと1つのファイルにまとめる。
 // Next.jsのビルドの後に実行する(netlify.toml の build.command)。出力先は netlify/functions/(Git管理外)。
 //
 // 自前でまとめる理由:
@@ -11,8 +11,14 @@ import { resolve } from "node:path";
 const root = process.cwd();
 
 await build({
-  entryPoints: [resolve(root, "netlify/functions-src/ai-job-background.ts")],
-  outfile: resolve(root, "netlify/functions/ai-job-background.mjs"),
+  entryPoints: [
+    resolve(root, "netlify/functions-src/ai-job-background.ts"),
+    resolve(root, "netlify/functions-src/instagram-publish-scheduled.ts"),
+  ],
+  // 入力のファイル名のまま(ai-job-background.mjs / instagram-publish-scheduled.mjs)出力する
+  outdir: resolve(root, "netlify/functions"),
+  outbase: resolve(root, "netlify/functions-src"),
+  outExtension: { ".js": ".mjs" },
   bundle: true,
   platform: "node",
   format: "esm",

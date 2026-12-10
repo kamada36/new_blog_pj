@@ -27,7 +27,7 @@ export function ModelSelect({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         disabled={disabled}
-        className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent disabled:opacity-60"
+        className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-base outline-none sm:text-sm focus:border-accent disabled:opacity-60"
       >
         {(["gemini", "claude"] as const).map((provider) => {
           const group = models.filter((m) => m.provider === provider);
