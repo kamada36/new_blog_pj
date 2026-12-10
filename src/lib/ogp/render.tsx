@@ -110,7 +110,7 @@ export type OgpSources = {
  * Xでは、プログレッシブ形式・JFIFヘッダーなしの共通画像を使うページはカードが出ず、記事の画像(ベースライン形式・JFIFヘッダーあり)は
  * カードが出たため、後者の形式にそろえる(形式が原因だとは確定していない)。mozjpeg の指定はプログレッシブ形式になるので、使わない。
  */
-function withJfifHeader(jpeg: Buffer): Buffer {
+export function withJfifHeader(jpeg: Buffer): Buffer {
   if (jpeg[2] === 0xff && jpeg[3] === 0xe0) return jpeg;
   // APP0: 長さ16、"JFIF"、版1.01、画素の縦横比 1:1、サムネイルなし
   const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
