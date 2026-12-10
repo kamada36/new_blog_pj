@@ -8,8 +8,9 @@ import { resolveRenderOptions, socialsFromProfile, DEFAULT_AI_MODEL } from "@/li
 import { formatJst, toJstInputValue } from "@/lib/instagram/schedule";
 import { parseScript } from "@/lib/instagram/script";
 import { getInstagramSettings } from "@/lib/instagram/settings";
-import { getInstagramStats, listArticleOptions } from "@/lib/instagram/store";
+import { getInstagramStats, listArticleOptions, listCoverage } from "@/lib/instagram/store";
 import { ConnectionPanel } from "./ConnectionPanel";
+import { CoveragePanel } from "./CoveragePanel";
 import { GeneratePanel } from "./GeneratePanel";
 import { PostCards, type InstagramPostRow } from "./PostCards";
 import { SettingsPanel } from "./SettingsPanel";
@@ -18,6 +19,8 @@ import { SettingsPanel } from "./SettingsPanel";
 export const maxDuration = 300;
 
 const PER_PAGE = 20;
+/** 「記事ごとの作成状況」の1ページの件数 */
+const COVERAGE_PER_PAGE = 20;
 
 const FILTERS = {
   draft: { label: "承認待ち", where: { status: "draft" } },
@@ -39,15 +42,20 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
   const param = (key: string) => (typeof params[key] === "string" ? (params[key] as string) : "");
   const filter: FilterKey = isFilterKey(param("filter")) ? (param("filter") as FilterKey) : "draft";
   const page = Math.max(1, Number.parseInt(param("page"), 10) || 1);
+  // 「記事ごとの作成状況」用の値(検索の語・「未作成あり」だけ・ページ)。下の一覧の filter・page とは別に持つ
+  const coverageQuery = param("cq").trim().slice(0, 100);
+  const coverageMissingOnly = param("cm") === "1";
+  const coveragePage = Math.max(1, Number.parseInt(param("cp"), 10) || 1);
 
   const where = FILTERS[filter].where as Prisma.InstagramPostWhereInput;
   const orderBy: Prisma.InstagramPostOrderByWithRelationInput[] =
     filter === "approved" ? [{ scheduledAt: "asc" }] : filter === "posted" ? [{ postedAt: "desc" }] : [{ createdAt: "desc" }];
 
-  const [stats, settings, articleOptions, profile, total, rows] = await Promise.all([
+  const [stats, settings, articleOptions, coverage, profile, total, rows] = await Promise.all([
     getInstagramStats(),
     getInstagramSettings(),
     listArticleOptions(),
+    listCoverage({ q: coverageQuery, missingOnly: coverageMissingOnly, page: coveragePage, perPage: COVERAGE_PER_PAGE }),
     prisma.user.findFirst({ orderBy: { createdAt: "asc" }, select: { snsX: true, snsThreads: true } }),
     prisma.instagramPost.count({ where }),
     prisma.instagramPost.findMany({
@@ -146,9 +154,18 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
         />
         <SettingsPanel initial={settings.content} profileHandles={socialsFromProfile(profile ?? {})} />
         <GeneratePanel articles={articleOptions} defaultModel={settings.content.aiModel || DEFAULT_AI_MODEL} />
+        <CoveragePanel
+          result={coverage}
+          q={coverageQuery}
+          missingOnly={coverageMissingOnly}
+          page={coveragePage}
+          perPage={COVERAGE_PER_PAGE}
+          keep={{ filter, page }}
+          modelId={settings.content.aiModel || DEFAULT_AI_MODEL}
+        />
       </div>
 
-      <h2 className="mt-8 text-sm font-bold">投稿の一覧</h2>
+      <h2 id="posts" className="mt-8 scroll-mt-4 text-sm font-bold">投稿の一覧</h2>
       <nav className="mt-3 flex flex-wrap gap-1.5 text-xs">
         {(Object.keys(FILTERS) as FilterKey[]).map((key) => (
           <Link

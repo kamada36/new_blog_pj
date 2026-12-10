@@ -105,6 +105,64 @@ export async function listArticleOptions(): Promise<{ id: string; title: string;
   return articles.map((a) => ({ id: a.id, title: a.title, usedVariants: a.instagramPosts.map((p) => p.variant) }));
 }
 
+// ─── 記事ごとの作成状況 ───────────────────────────────────────────────────
+
+export interface CoverageCell {
+  id: string;
+  status: IgStatus;
+}
+
+export interface CoverageRow {
+  articleId: string;
+  title: string;
+  publishedAt: Date | null;
+  /** 切り口の番号 → その投稿(まだ作っていなければ null) */
+  cells: Record<number, CoverageCell | null>;
+  /** まだ作っていない切り口の数 */
+  missing: number;
+}
+
+export interface CoverageResult {
+  rows: CoverageRow[];
+  /** 絞り込みに合う記事の数 */
+  total: number;
+  /** 公開記事の数 */
+  totalArticles: number;
+  /** 3つの切り口のうち、まだ作っていないものがある公開記事の数 */
+  articlesWithMissing: number;
+}
+
+/**
+ * 公開記事ごとに、3つの切り口のどれを作成済みか(と、その状態)を返す。新しい記事から。
+ * q はタイトルの一部(大文字小文字は区別しない)、missingOnly は「まだ作っていない切り口がある記事だけ」。
+ */
+export async function listCoverage(options: { q: string; missingOnly: boolean; page: number; perPage: number }): Promise<CoverageResult> {
+  const articles = await prisma.article.findMany({
+    where: { status: "published" },
+    orderBy: { publishedAt: "desc" },
+    select: { id: true, title: true, publishedAt: true, instagramPosts: { select: { id: true, variant: true, status: true } } },
+  });
+
+  const all: CoverageRow[] = articles.map((a) => {
+    const cells: CoverageRow["cells"] = {};
+    for (const v of IG_VARIANT_NUMBERS) {
+      const post = a.instagramPosts.find((p) => p.variant === v);
+      cells[v] = post ? { id: post.id, status: post.status as IgStatus } : null;
+    }
+    return { articleId: a.id, title: a.title, publishedAt: a.publishedAt, cells, missing: IG_VARIANT_NUMBERS.filter((v) => !cells[v]).length };
+  });
+
+  const needle = options.q.trim().toLowerCase();
+  const filtered = all.filter((r) => (!needle || r.title.toLowerCase().includes(needle)) && (!options.missingOnly || r.missing > 0));
+  const start = (Math.max(1, options.page) - 1) * options.perPage;
+  return {
+    rows: filtered.slice(start, start + options.perPage),
+    total: filtered.length,
+    totalArticles: all.length,
+    articlesWithMissing: all.filter((r) => r.missing > 0).length,
+  };
+}
+
 // ─── 台本の作成・画像の描画 ───────────────────────────────────────────────
 
 const AUTHOR_SELECT = { select: { snsX: true, snsThreads: true } } as const;
