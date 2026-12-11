@@ -1,17 +1,11 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
-import { fetchAccount, InstagramApiError, refreshAccessToken } from "./api";
+import { fetchAccount } from "./api";
 import { DEFAULT_TIME_FRAME, DEFAULT_WEEKDAYS, parseTimeFrame, parseWeekdays, stringifyWeekdays, type IgTimeFrame } from "./format";
 import type { InstagramContentSettings } from "./options";
 
-// Instagram連携の設定(投稿する曜日・時間帯)と、アクセストークンの保管・自動更新。
+// Instagram連携の設定(投稿する曜日・時間帯)と、アクセストークンの保管。
 // トークンは画面に出さない(connected かどうか・アカウント名・期限だけを、画面用に返す)。
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** 長期トークンの有効日数(Meta公式: 60日) */
-const TOKEN_LIFETIME_DAYS = 60;
-/** 期限までこの日数を切ったら、更新する */
-const REFRESH_WHEN_DAYS_LEFT = 20;
 
 async function loadRow() {
   return prisma.instagramSetting.upsert({ where: { id: "default" }, update: {}, create: { id: "default" } });
@@ -95,7 +89,7 @@ export async function saveInstagramSchedule(weekdays: number[], frame: IgTimeFra
 }
 
 /** 貼り付けられたトークンでアカウントを確認し、連携を保存する。無効なトークンは例外(InstagramApiError)。 */
-export async function connectInstagram(rawToken: string): Promise<{ username: string; accountType: string }> {
+export async function connectInstagram(rawToken: string): Promise<{ username: string }> {
   const token = rawToken.trim();
   if (!/^[\w.-]{20,}$/.test(token)) throw new Error("アクセストークンの形式が正しくありません。コピーした文字列に、空白や改行が入っていないか確認してください。");
   const account = await fetchAccount(token);
@@ -104,12 +98,12 @@ export async function connectInstagram(rawToken: string): Promise<{ username: st
     igUserId: account.userId,
     igUsername: account.username,
     accessToken: token,
-    // ダッシュボードで発行した長期トークンは60日有効。発行直後に貼り付ける前提で、ここから60日とする
-    tokenExpiresAt: new Date(now.getTime() + TOKEN_LIFETIME_DAYS * DAY_MS),
+    // ダッシュボードで「有効期限なし」を選んだシステムユーザートークンを使う。期限は持たない(NULL)
+    tokenExpiresAt: null,
     tokenRefreshedAt: now,
   };
   await prisma.instagramSetting.upsert({ where: { id: "default" }, update: data, create: { id: "default", ...data } });
-  return { username: account.username, accountType: account.accountType };
+  return { username: account.username };
 }
 
 export async function disconnectInstagram(): Promise<void> {
@@ -132,27 +126,4 @@ export async function requireConnection(): Promise<InstagramConnection> {
     throw new Error("Instagramのアクセストークンの期限が切れています。管理画面のInstagramページで、新しいトークンを登録し直してください。");
   }
   return { userId: row.igUserId, token: row.accessToken };
-}
-
-/**
- * 期限が近いトークンを更新する(投稿の確認のたびに呼ぶ。更新は発行から24時間以上たっていないとできない)。
- * 失敗しても例外にしない(次の機会に再試行する。本当に切れたときは、投稿時のエラーで気づける)。
- */
-export async function refreshTokenIfNeeded(now: Date = new Date()): Promise<"refreshed" | "skipped" | "failed"> {
-  const row = await loadRow();
-  if (!row.accessToken || !row.tokenExpiresAt) return "skipped";
-  if (row.tokenExpiresAt.getTime() - now.getTime() > REFRESH_WHEN_DAYS_LEFT * DAY_MS) return "skipped";
-  if (row.tokenRefreshedAt && now.getTime() - row.tokenRefreshedAt.getTime() < DAY_MS) return "skipped";
-  try {
-    const refreshed = await refreshAccessToken(row.accessToken);
-    await prisma.instagramSetting.update({
-      where: { id: "default" },
-      data: { accessToken: refreshed.accessToken, tokenExpiresAt: new Date(now.getTime() + refreshed.expiresInSec * 1000), tokenRefreshedAt: now },
-    });
-    console.log("[instagram] アクセストークンを更新しました。");
-    return "refreshed";
-  } catch (error) {
-    console.error("[instagram] アクセストークンの更新に失敗しました:", error instanceof InstagramApiError ? error.message : error);
-    return "failed";
-  }
 }
