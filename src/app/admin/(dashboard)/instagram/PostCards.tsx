@@ -10,14 +10,12 @@ import {
   approveInstagramAction,
   deleteInstagramAction,
   publishInstagramNowAction,
-  regenerateInstagramScriptAction,
-  rerenderInstagramAction,
   rescheduleInstagramAction,
   retryInstagramAction,
-  saveInstagramEditAction,
   skipInstagramAction,
   unapproveInstagramAction,
 } from "./actions";
+import { friendlyError, regenerateWithImages, renderAllPages, saveEditWithImages } from "./stagedClient";
 
 export interface InstagramPostRow {
   id: string;
@@ -192,15 +190,16 @@ function Editor({ post, onDone, onError }: { post: InstagramPostRow; onDone: () 
   const [script, setScript] = useState<InstagramScript>(() => structuredClone(post.script!));
   const [caption, setCaption] = useState(post.caption);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
 
   async function save() {
     setBusy(true);
     try {
-      const result = await saveInstagramEditAction({ id: post.id, script, caption });
+      const result = await saveEditWithImages({ id: post.id, script, caption }, setProgress);
       if (!result.ok) return onError(result.error);
       onDone();
     } catch (e) {
-      onError(e instanceof Error ? e.message : "保存に失敗しました。");
+      onError(friendlyError(e, "保存に失敗しました。"));
     } finally {
       setBusy(false);
     }
@@ -247,7 +246,7 @@ function Editor({ post, onDone, onError }: { post: InstagramPostRow; onDone: () 
       </label>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" onClick={save} disabled={busy} className={PRIMARY_BUTTON}>
-          {busy ? "画像を作っています…" : "保存して画像を作り直す"}
+          {busy ? progress || "画像を作っています…" : "保存して画像を作り直す"}
         </button>
         <button type="button" onClick={onDone} disabled={busy} className={BUTTON}>
           閉じる
@@ -277,6 +276,7 @@ function PostCard({
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
   const [editing, setEditing] = useState(false);
   const [when, setWhen] = useState(post.scheduledInput);
   const [regenModel, setRegenModel] = useState(post.aiModel && getModel(post.aiModel) ? post.aiModel : defaultModel);
@@ -294,7 +294,7 @@ function PostCard({
       else if (okText) onNotice({ kind: "ok", text: okText });
       router.refresh();
     } catch (e) {
-      onNotice({ kind: "error", text: e instanceof Error ? e.message : "処理に失敗しました。" });
+      onNotice({ kind: "error", text: friendlyError(e, "処理に失敗しました。") });
     } finally {
       setBusy(false);
     }
@@ -310,7 +310,7 @@ function PostCard({
       else onNotice({ kind: "ok", text: "承認しました。「投稿待ち」で予定日時を確認できます。" });
       router.refresh();
     } catch (e) {
-      onNotice({ kind: "error", text: e instanceof Error ? e.message : "承認に失敗しました。" });
+      onNotice({ kind: "error", text: friendlyError(e, "承認に失敗しました。") });
     } finally {
       setBusy(false);
     }
@@ -327,7 +327,7 @@ function PostCard({
       else onNotice({ kind: "ok", text: "投稿しました。" });
       router.refresh();
     } catch (e) {
-      onNotice({ kind: "error", text: e instanceof Error ? e.message : "投稿に失敗しました。" });
+      onNotice({ kind: "error", text: friendlyError(e, "投稿に失敗しました。") });
     } finally {
       setBusy(false);
     }
@@ -426,7 +426,7 @@ function PostCard({
           </button>
         )}
         {post.stale && post.script && status !== "posted" && status !== "publishing" && (
-          <button type="button" disabled={busy} onClick={() => run(() => rerenderInstagramAction(post.id), "画像を作り直しました。")} className={PRIMARY_BUTTON}>
+          <button type="button" disabled={busy} onClick={() => run(() => renderAllPages(post.id, (post.script?.slides.length ?? 0) + 2, setProgress), "画像を作り直しました。")} className={PRIMARY_BUTTON}>
             画像を作り直す
           </button>
         )}
@@ -443,7 +443,7 @@ function PostCard({
           <button
             type="button"
             disabled={busy}
-            onClick={() => window.confirm("台本をAIで作り直します(編集した内容は失われます)。よろしいですか?") && run(() => regenerateInstagramScriptAction(post.id, regenModel), "台本を作り直しました。")}
+            onClick={() => window.confirm("台本をAIで作り直します(編集した内容は失われます)。よろしいですか?") && run(() => regenerateWithImages(post.id, regenModel, setProgress), "台本と画像を作り直しました。")}
             className={BUTTON}
           >
             台本から作り直す
@@ -459,7 +459,7 @@ function PostCard({
             削除
           </button>
         )}
-        {busy && <span className="text-xs text-foreground-muted">処理中…</span>}
+        {busy && <span className="text-xs text-foreground-muted">{progress || "処理中…"}</span>}
       </div>
     </li>
   );
@@ -493,7 +493,7 @@ export function PostCards({ posts, connected, defaultModel }: { posts: Instagram
       }
       router.refresh();
     } catch (e) {
-      setNotice({ kind: "error", text: e instanceof Error ? e.message : "承認に失敗しました。" });
+      setNotice({ kind: "error", text: friendlyError(e, "承認に失敗しました。") });
     } finally {
       setBusy(false);
     }

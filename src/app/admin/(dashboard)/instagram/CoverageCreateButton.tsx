@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { createInstagramDraftAction } from "./actions";
+import { createDraftWithImages, friendlyError } from "./stagedClient";
 
 /**
  * 「記事ごとの作成状況」の、まだ作っていない切り口のマス。押すと、その記事をその切り口で作る(AIの利用料がかかる)。
@@ -12,6 +12,7 @@ export function CoverageCreateButton({ articleId, title, variant, variantLabel, 
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [progress, setProgress] = useState("");
 
   async function create() {
     if (busy) return;
@@ -19,11 +20,11 @@ export function CoverageCreateButton({ articleId, title, variant, variantLabel, 
     setBusy(true);
     setError("");
     try {
-      const result = await createInstagramDraftAction({ articleId, variant, modelId });
+      const result = await createDraftWithImages({ articleId, variant, modelId }, setProgress);
       if (!result.ok) setError(result.error);
       router.refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "作成に失敗しました。");
+      setError(friendlyError(e, "作成に失敗しました。"));
     } finally {
       setBusy(false);
     }
@@ -39,6 +40,7 @@ export function CoverageCreateButton({ articleId, title, variant, variantLabel, 
       >
         {busy ? "作成中…" : "+ 作る"}
       </button>
+      {busy && progress && <p className="text-[11px] leading-snug text-foreground-muted">{progress}</p>}
       {error && <p className="text-[11px] leading-snug text-red-600">{error}</p>}
     </div>
   );
