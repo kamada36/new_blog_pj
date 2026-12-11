@@ -32,8 +32,8 @@ APIで投稿するには、プロアカウント(クリエイターまたはビ�
 ### 2. Metaの開発者アプリを作る
 
 1. <https://developers.facebook.com/> にFacebookアカウントでログインし、開発者として登録する(無料)。
-2. 「アプリを作成」から、アプリを新規に作る。ユースケースは**Instagram(「Instagramのメッセージとコンテンツを管理」など)**を選び、アプリのタイプは**ビジネス(Business)**にする。アプリ名は何でもよい(例: `resilient-cer-poster`)。
-3. アプリのダッシュボードの左メニューから **Instagram → 「Instagramログインを使うAPI設定」(API setup with Instagram login)** を開く。
+2. 「アプリを作成」から、アプリを新規に作る。アプリ名とメールアドレスを入れ、ビジネスポートフォリオは「まだ接続しない」を選び、ユースケースは**「その他(Other)」**、アプリのタイプは**「ビジネス(Business)」**にする(公式ドキュメントの手順。画面の表記は変わることがあります)。アプリ名は何でもよい(例: `resilient-cer-poster`)。
+3. アプリのダッシュボードで、プロダクトの一覧から **「Instagram」の「設定(Set up)」** を押す。左メニューに、**Instagram → 「Instagramログインを使うAPI設定」(API setup with Instagram login)** が出るので開く。
 
 ### 3. アクセストークンを発行する
 
