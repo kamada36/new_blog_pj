@@ -4,7 +4,8 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ModelSelect } from "@/components/admin/ai/ModelSelect";
 import { IG_VARIANTS } from "@/lib/instagram/format";
-import { createInstagramDraftAction, pickInstagramCandidatesAction } from "./actions";
+import { pickInstagramCandidatesAction } from "./actions";
+import { createDraftWithImages, friendlyError } from "./stagedClient";
 
 const BUTTON =
   "rounded-full border border-border px-4 py-1.5 text-xs font-semibold hover:border-accent hover:text-accent-dark disabled:opacity-50";
@@ -50,8 +51,8 @@ export function GeneratePanel({ articles, defaultModel }: { articles: ArticleOpt
       if (picked.candidates.length === 0) setError("作れる記事が残っていません(すべての記事で、3つの切り口を作成済みです)。");
       for (const [i, candidate] of picked.candidates.entries()) {
         if (stopRef.current) break;
-        setProgress(`${i + 1}/${picked.candidates.length}件目を作成中: ${candidate.title}`);
-        const result = await createInstagramDraftAction({ articleId: candidate.articleId, variant: candidate.variant, modelId });
+        const head = `${i + 1}/${picked.candidates.length}件目「${candidate.title}」: `;
+        const result = await createDraftWithImages({ articleId: candidate.articleId, variant: candidate.variant, modelId }, (m) => setProgress(head + m));
         excludeIds.push(candidate.articleId);
         if (result.ok) made++;
         else failed.push(`「${candidate.title}」: ${result.error}`);
@@ -59,7 +60,7 @@ export function GeneratePanel({ articles, defaultModel }: { articles: ArticleOpt
       }
       setProgress(made > 0 ? `${made}件作成しました。「承認待ち」で確認してください。` : "");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "作成に失敗しました。");
+      setError(friendlyError(e, "作成に失敗しました。"));
     } finally {
       setRunning(false);
       router.refresh();
@@ -71,13 +72,13 @@ export function GeneratePanel({ articles, defaultModel }: { articles: ArticleOpt
     setRunning(true);
     setError("");
     setFailures([]);
-    setProgress("作成中…(30秒ほどかかります)");
+    setProgress("作成を始めています…");
     try {
-      const result = await createInstagramDraftAction({ articleId, variant, modelId });
+      const result = await createDraftWithImages({ articleId, variant, modelId }, setProgress);
       if (!result.ok) setError(result.error);
       else setProgress("作成しました。「承認待ち」で確認してください。");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "作成に失敗しました。");
+      setError(friendlyError(e, "作成に失敗しました。"));
     } finally {
       setRunning(false);
       router.refresh();

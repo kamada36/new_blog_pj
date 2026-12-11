@@ -17,6 +17,9 @@ const FALLBACK_MODEL = DEFAULT_AI_MODEL;
 const BODY_CHARS = 5000;
 // 文字数の上限を守れないモデルもあるため(モデルを選んで比べられる)、3回まで、直す点を具体的に伝えて作り直す
 const MAX_ATTEMPTS = 3;
+// Netlifyの関数は約60秒で打ち切られる。AIの1回が遅いモデル(Pro・Claudeなど)では、再試行を重ねると、それだけで時間切れになるため、
+// 最初の失敗から、これだけ時間がたっていたら、再試行せず、失敗として返す(画面で、もう一度押してもらう)。
+const RETRY_BUDGET_MS = 30_000;
 
 /** 表紙の表情の候補(キャラクターごと)。毎回同じ表情にならないよう、呼び出しのたびに、ここからランダムに数個だけAIへ渡す。 */
 const COVER_EMOTION_POOL = {
@@ -150,6 +153,7 @@ export async function generateInstagramScript(article: InstagramArticleSource, v
   const model = modelId && getModel(modelId) ? modelId : FALLBACK_MODEL;
   let retryNote: string | undefined;
   let lastError: Error | null = null;
+  const startedAt = Date.now();
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const { system, prompt } = buildPrompts(article, variant, retryNote);
@@ -159,6 +163,7 @@ export async function generateInstagramScript(article: InstagramArticleSource, v
     } catch (error) {
       lastError = error instanceof Error ? error : new Error("台本を読み取れませんでした。");
       retryNote = `【前回の注意】${lastError.message}指定のJSONの形式と文字数の目安を守って、もう一度作ってください。`;
+      if (Date.now() - startedAt > RETRY_BUDGET_MS) break;
     }
   }
   throw lastError ?? new Error("AIが台本を返しませんでした。");

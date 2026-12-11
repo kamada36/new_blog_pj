@@ -12,11 +12,12 @@ import { fromJstInputValue } from "@/lib/instagram/schedule";
 import { connectInstagram, disconnectInstagram, saveContentSettings, saveInstagramSchedule } from "@/lib/instagram/settings";
 import {
   approvePosts,
-  createDraft,
+  createDraftScript,
   deletePost,
   pickCandidates,
   regenerateScript,
-  rerender,
+  renderFinish,
+  renderPostPages,
   reschedule,
   retry,
   saveEdit,
@@ -117,47 +118,64 @@ export async function pickInstagramCandidatesAction(input: { count: number; excl
   return { ok: true, candidates: await pickCandidates(count, (input.excludeArticleIds ?? []).slice(0, 500)) };
 }
 
-/** 1件の台本をAIで作り、画像まで描く。AIと画像の処理で数十秒かかるため、1回の呼び出しで1件だけ作る。 */
-export async function createInstagramDraftAction(input: { articleId: string; variant: number; modelId?: string }): Promise<ActionResult<{ id: string }>> {
+/**
+ * 1件の台本をAIで作って保存する(画像は、このあと renderInstagramPagesAction で描く)。
+ * Netlifyの関数は約60秒で打ち切られるため、AIの処理と、画像の処理は、別々の呼び出しにしている。
+ */
+export async function createInstagramScriptAction(input: { articleId: string; variant: number; modelId?: string }): Promise<ActionResult<{ id: string; pageCount: number }>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   try {
-    return { ok: true, ...(await createDraft(String(input.articleId), Number(input.variant), input.modelId ? String(input.modelId) : undefined)) };
+    return { ok: true, ...(await createDraftScript(String(input.articleId), Number(input.variant), input.modelId ? String(input.modelId) : undefined)) };
   } catch (error) {
     console.error("[instagram] 台本の作成に失敗しました:", error);
     return { ok: false, error: errorMessage(error, "台本の作成に失敗しました。") };
   }
 }
 
-/** 同じ記事・切り口で、台本から作り直す(承認前の投稿だけ)。 */
-export async function regenerateInstagramScriptAction(id: string, modelId?: string): Promise<ActionResult> {
+/** 同じ記事・切り口で、台本をAIで作り直す(承認前の投稿だけ)。画像は、このあと描き直す。 */
+export async function regenerateInstagramScriptAction(id: string, modelId?: string): Promise<ActionResult<{ pageCount: number }>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   try {
-    await regenerateScript(String(id), modelId ? String(modelId) : undefined);
-    return { ok: true };
+    return { ok: true, ...(await regenerateScript(String(id), modelId ? String(modelId) : undefined)) };
   } catch (error) {
     console.error("[instagram] 台本の作り直しに失敗しました:", error);
     return { ok: false, error: errorMessage(error, "台本の作り直しに失敗しました。") };
   }
 }
 
-/** 台本は変えずに、画像だけ描き直す。 */
-export async function rerenderInstagramAction(id: string): Promise<ActionResult> {
+const pagesSchema = z.object({ id: z.string().min(1).max(100), from: z.number().int().min(0).max(20), count: z.number().int().min(1).max(10) });
+
+/** 画像の一部(from から count 枚。0始まり)を描いて保存する。画面が、数枚ずつ、並行して呼び出す。 */
+export async function renderInstagramPagesAction(input: z.input<typeof pagesSchema>): Promise<ActionResult> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const parsed = pagesSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "描くページの指定が正しくありません。" };
   try {
-    await rerender(String(id));
+    await renderPostPages(parsed.data.id, parsed.data.from, parsed.data.count);
     return { ok: true };
   } catch (error) {
-    console.error("[instagram] 画像の描き直しに失敗しました:", error);
+    console.error("[instagram] 画像の描画に失敗しました:", error);
     return { ok: false, error: errorMessage(error, "画像を作れませんでした。") };
   }
 }
 
-/** 台本・キャプションの編集を保存して、画像を描き直す(承認済みなら承認待ちに戻る)。 */
-export async function saveInstagramEditAction(input: { id: string; script: unknown; caption: string }): Promise<ActionResult> {
+/** 描いた画像がすべて揃っているのを確かめて、投稿に記録する(これで「画像が最新」になる)。 */
+export async function finishInstagramRenderAction(id: string): Promise<ActionResult> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   try {
-    await saveEdit(String(input.id), input.script, String(input.caption ?? ""));
+    await renderFinish(String(id));
     return { ok: true };
+  } catch (error) {
+    console.error("[instagram] 画像の仕上げに失敗しました:", error);
+    return { ok: false, error: errorMessage(error, "画像を仕上げられませんでした。") };
+  }
+}
+
+/** 台本・キャプションの編集を保存する(承認済みなら承認待ちに戻る)。画像は、このあと描き直す。 */
+export async function saveInstagramEditAction(input: { id: string; script: unknown; caption: string }): Promise<ActionResult<{ pageCount: number }>> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  try {
+    return { ok: true, ...(await saveEdit(String(input.id), input.script, String(input.caption ?? ""))) };
   } catch (error) {
     console.error("[instagram] 編集の保存に失敗しました:", error);
     return { ok: false, error: errorMessage(error, "保存に失敗しました。") };

@@ -1,14 +1,14 @@
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
-import { deleteFileFromR2, getPublicUrl, putObjectToR2 } from "@/lib/r2";
+import { deleteFileFromR2, getPublicUrl, objectExistsInR2, putObjectToR2 } from "@/lib/r2";
 import { generateInstagramScript, type InstagramArticleSource } from "./generate";
 import { CAPTION_MAX_CHARS, countChars, IG_VARIANT_NUMBERS, normalizeCaption, type IgStatus } from "./format";
 import { scriptRenderHash } from "./hash";
 import { getModel } from "@/lib/ai/models";
 import { DEFAULT_AI_MODEL, resolveRenderOptions, type InstagramContentSettings, type RenderOptions } from "./options";
 import { pickNextSlots } from "./schedule";
-import { buildCaption, parseScript, scriptSchema, type InstagramScript } from "./script";
+import { buildCaption, parseScript, scriptSchema, slideCount } from "./script";
 import { getInstagramSettings, loadContentSettings } from "./settings";
 
 // Instagram投稿の台本・画像・承認の保存まわり。投稿そのもの(Instagram APIの呼び出し)は publish.ts。
@@ -178,41 +178,54 @@ function chooseModel(requested: string | undefined, settings: InstagramContentSe
   return DEFAULT_AI_MODEL;
 }
 
-/** 描いた画像をR2へ保存し、投稿に記録する。以前の画像は(残っていれば)消す。 */
-async function renderAndSave(postId: string, script: InstagramScript): Promise<void> {
-  const owner = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { article: { select: { author: AUTHOR_SELECT } } } });
-  if (!owner) throw new Error("投稿が見つかりませんでした。");
-  const options = renderOptionsFor(await loadContentSettings(), owner.article.author);
+// 画像のR2のキー。台本・見た目の設定が同じなら同じキーになる(同じ内容の画像を、何度描いても、上書きになるだけ)。
+function slideKey(postId: string, hash: string, page: number): string {
+  return `instagram/${postId}/${hash}-${page}.jpg`;
+}
 
+/** 画像を描くために必要なもの(台本・見た目の設定・ハッシュ・総枚数)を、投稿から読み取る。 */
+async function loadRenderTarget(postId: string) {
+  const post = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { script: true, article: { select: { author: AUTHOR_SELECT } } } });
+  if (!post) throw new Error("投稿が見つかりませんでした。");
+  const script = parseScript(post.script);
+  if (!script) throw new Error("台本の形式が正しくありません。台本から作り直してください。");
+  const options = renderOptionsFor(await loadContentSettings(), post.article.author);
+  return { script, options, hash: scriptRenderHash(script, options), pageCount: slideCount(script) };
+}
+
+/**
+ * 画像の一部(from から count 枚。0始まりで、0=表紙)を描いて、R2へ置く。
+ * Netlifyの関数は約60秒で打ち切られ、画像を描く処理は本番では1枚あたり数秒かかる。全部をまとめて1回で描くと間に合わないため、
+ * 画面が、数枚ずつの呼び出しに分けて(並行して)依頼し、最後に renderFinish で仕上げる。
+ */
+export async function renderPostPages(postId: string, from: number, count: number): Promise<void> {
+  const { script, options, hash, pageCount } = await loadRenderTarget(postId);
+  if (!Number.isInteger(from) || !Number.isInteger(count) || from < 0 || count < 1 || from >= pageCount) throw new Error("描くページの指定が正しくありません。");
   // 画像処理のライブラリは大きいので、実際に描くときだけ読み込む
   const { renderSlides } = await import("./render");
-  const hash = scriptRenderHash(script, options);
-  const images = await renderSlides(script, options);
+  const images = await renderSlides(script, options, { from, count: Math.min(count, pageCount - from) });
+  await Promise.all(images.map((body, i) => putObjectToR2(slideKey(postId, hash, from + i + 1), body, "image/jpeg", "public, max-age=31536000, immutable")));
+}
 
-  const keys: string[] = [];
-  try {
-    for (const [i, body] of images.entries()) {
-      const key = `instagram/${postId}/${hash}-${i + 1}.jpg`;
-      await putObjectToR2(key, body, "image/jpeg", "public, max-age=31536000, immutable");
-      keys.push(key);
-    }
-  } catch (error) {
-    // 途中まで置いた画像は、使われないので消す
-    await Promise.allSettled(keys.map((k) => deleteFileFromR2(k)));
-    throw error;
-  }
+/** すべてのページがR2に揃っているのを確かめて、投稿に記録する(これで「画像が最新」になる)。以前の画像は(残っていれば)消す。 */
+export async function renderFinish(postId: string): Promise<void> {
+  const { hash, pageCount } = await loadRenderTarget(postId);
+  const keys = Array.from({ length: pageCount }, (_, i) => slideKey(postId, hash, i + 1));
+  const found = await Promise.all(keys.map((k) => objectExistsInR2(k).catch(() => false)));
+  const missing = found.flatMap((ok, i) => (ok ? [] : [i + 1]));
+  if (missing.length > 0) throw new Error(`画像の一部(${missing.join("・")}枚目)が作られていません。「画像を作り直す」を、もう一度押してください。`);
 
   const previous = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { slideKeys: true } });
-  await prisma.instagramPost.update({
-    where: { id: postId },
-    data: { slideKeys: keys, slideUrls: keys.map(getPublicUrl), renderHash: hash },
-  });
+  await prisma.instagramPost.update({ where: { id: postId }, data: { slideKeys: keys, slideUrls: keys.map(getPublicUrl), renderHash: hash } });
   const stale = stringList(previous?.slideKeys).filter((k) => !keys.includes(k));
   await Promise.allSettled(stale.map((k) => deleteFileFromR2(k)));
 }
 
-/** 記事から台本を作り、画像まで描いて、「承認待ち」の投稿として保存する。 */
-export async function createDraft(articleId: string, variant: number, modelId?: string): Promise<{ id: string }> {
+/**
+ * 記事から台本を作って、「承認待ち」の投稿として保存する(画像は、このあと別の呼び出しで描く)。
+ * AIの処理だけで数十秒かかることがあるため、画像づくりとは、別の呼び出しにしている。
+ */
+export async function createDraftScript(articleId: string, variant: number, modelId?: string): Promise<{ id: string; pageCount: number }> {
   const article = await prisma.article.findUnique({ where: { id: articleId }, select: { id: true, status: true, ...SOURCE_SELECT } });
   if (!article) throw new Error("記事が見つかりませんでした。");
   if (article.status !== "published") throw new Error("公開中の記事だけが対象です。");
@@ -228,18 +241,11 @@ export async function createDraft(articleId: string, variant: number, modelId?: 
     data: { articleId, variant, script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, article.title, settings.captionGuide), aiModel: model },
     select: { id: true },
   });
-  try {
-    await renderAndSave(post.id, script);
-  } catch (error) {
-    // 画像が描けなかった台本は、後から「画像を作り直す」で描けるよう、残す
-    console.error(`[instagram] 投稿 ${post.id} の画像の描画に失敗しました:`, error);
-    throw new Error(`台本は保存しましたが、画像を作れませんでした(${error instanceof Error ? error.message : "不明なエラー"})。一覧の「画像を作り直す」で再試行できます。`);
-  }
-  return post;
+  return { id: post.id, pageCount: slideCount(script) };
 }
 
-/** 同じ記事・同じ切り口で、台本から作り直す(承認前の投稿だけ)。 */
-export async function regenerateScript(postId: string, modelId?: string): Promise<void> {
+/** 同じ記事・同じ切り口で、台本をAIで作り直す(承認前の投稿だけ)。画像は、このあと別の呼び出しで描き直す。 */
+export async function regenerateScript(postId: string, modelId?: string): Promise<{ pageCount: number }> {
   const post = await prisma.instagramPost.findUnique({
     where: { id: postId },
     select: { id: true, variant: true, status: true, article: { select: { ...SOURCE_SELECT } } },
@@ -254,20 +260,11 @@ export async function regenerateScript(postId: string, modelId?: string): Promis
     where: { id: postId },
     data: { script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, post.article.title, settings.captionGuide), aiModel: model, status: "draft", errorMessage: null, scheduledAt: null, creationId: null },
   });
-  await renderAndSave(postId, script);
+  return { pageCount: slideCount(script) };
 }
 
-/** 台本の内容から、画像を描き直す。 */
-export async function rerender(postId: string): Promise<void> {
-  const post = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { script: true, status: true } });
-  if (!post) throw new Error("投稿が見つかりませんでした。");
-  const script = parseScript(post.script);
-  if (!script) throw new Error("台本の形式が正しくありません。台本から作り直してください。");
-  await renderAndSave(postId, script);
-}
-
-/** 台本とキャプションの編集を保存して、画像を描き直す。承認済みの投稿を編集したら、承認待ちに戻す(内容が変わるため)。 */
-export async function saveEdit(postId: string, scriptInput: unknown, captionInput: string): Promise<void> {
+/** 台本とキャプションの編集を保存する。承認済みの投稿を編集したら、承認待ちに戻す(内容が変わるため)。画像は、このあと別の呼び出しで描き直す。 */
+export async function saveEdit(postId: string, scriptInput: unknown, captionInput: string): Promise<{ pageCount: number }> {
   const parsed = scriptSchema.safeParse(scriptInput);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -294,7 +291,7 @@ export async function saveEdit(postId: string, scriptInput: unknown, captionInpu
       attempts: 0,
     },
   });
-  await renderAndSave(postId, parsed.data);
+  return { pageCount: slideCount(parsed.data) };
 }
 
 // ─── 承認・投稿予定 ─────────────────────────────────────────────────────

@@ -607,7 +607,16 @@ async function toJpeg(page: ReactNode, fonts: SatoriFont[]): Promise<Buffer> {
 }
 
 /** 台本から、スライド画像(表紙→本編→まとめ)をJPEGで描く。素材(フォント・キャラクター画像)が取れなければ例外にする。 */
-export async function renderSlides(script: InstagramScript, options: RenderOptions): Promise<Buffer[]> {
+/** スライドの総枚数(表紙+本編+最後のまとめ) */
+export function pageCountOf(script: InstagramScript): number {
+  return script.slides.length + 2;
+}
+
+/**
+ * range を指定すると、その範囲のページ(0始まり。0=表紙、最後=まとめ)だけを描く。
+ * Netlifyの関数は約60秒で打ち切られ、画像を描く処理は本番では遅い(1枚あたり数秒)ため、数枚ずつ別々の呼び出しで描くのに使う。
+ */
+export async function renderSlides(script: InstagramScript, options: RenderOptions, range?: { from: number; count: number }): Promise<Buffer[]> {
   const total = script.slides.length + 2;
   const kind = script.slides[0]?.type ?? "point";
 
@@ -650,7 +659,8 @@ export async function renderSlides(script: InstagramScript, options: RenderOptio
   });
   if (!options.onlyCover) pages.push(<CtaPage key="cta" script={script} page={total} total={total} images={images} socials={options.socials} texts={options.texts} />);
 
+  const selected = range ? pages.slice(range.from, range.from + range.count) : pages;
   const out: Buffer[] = [];
-  for (const page of pages) out.push(await toJpeg(page, fonts));
+  for (const page of selected) out.push(await toJpeg(page, fonts));
   return out;
 }
