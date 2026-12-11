@@ -17,9 +17,13 @@ const PAGES_PER_CALL = 2;
 export type StepResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 export type Progress = (message: string) => void;
 
-/** 時間切れなどで、サーバーの応答が途中で切れたときの、わかりやすい説明にする。 */
+/** 時間切れや、画面が古いときなど、英語や技術的なメッセージのエラーを、わかりやすい説明にする。 */
 export function friendlyError(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : "";
+  // デプロイのあとに、開いたままの古い画面から操作したとき(操作のIDが、新しいサーバーに無い)
+  if (/Server Action .* was not found|failed-to-find-server-action/i.test(message)) {
+    return "画面が古くなっています(サイトが更新されたため)。ページを再読み込みしてから、もう一度操作してください。";
+  }
   if (/unexpected response|network error|failed to fetch|fetch failed|load failed/i.test(message)) {
     return "サーバーの応答が途中で切れました(処理に時間がかかりすぎた可能性があります)。画面を更新して、投稿の状態を確認してください。台本だけ作られている場合は、その投稿の「画像を作り直す」を押してください。";
   }
