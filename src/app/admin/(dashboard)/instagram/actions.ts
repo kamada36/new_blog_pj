@@ -43,7 +43,7 @@ function errorMessage(error: unknown, fallback: string): string {
 // ─── 連携・設定 ─────────────────────────────────────────────────────────
 
 /** 貼り付けられたアクセストークンでアカウントを確認し、連携を保存する。 */
-export async function connectInstagramAction(token: string): Promise<ActionResult<{ username: string; accountType: string }>> {
+export async function connectInstagramAction(token: string): Promise<ActionResult<{ username: string }>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   try {
     return { ok: true, ...(await connectInstagram(String(token ?? ""))) };

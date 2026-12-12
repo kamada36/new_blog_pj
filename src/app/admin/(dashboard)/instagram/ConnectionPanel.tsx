@@ -54,7 +54,7 @@ export function ConnectionPanel({
       const result = await connectInstagramAction(token);
       if (!result.ok) return result.error;
       setToken("");
-      setMessage({ kind: "ok", text: `@${result.username} と連携しました(アカウント種別: ${result.accountType || "不明"})。` });
+      setMessage({ kind: "ok", text: `@${result.username} と連携しました。` });
       return null;
     });
 
@@ -80,7 +80,7 @@ export function ConnectionPanel({
       {connected ? (
         <p className="mt-2 text-xs text-foreground-muted">
           連携中: <strong className="text-foreground">@{username}</strong>
-          {tokenExpiresLabel && <>(アクセストークンの期限の目安: {tokenExpiresLabel}。期限が近づくと自動で更新します)</>}
+          {tokenExpiresLabel && <>(アクセストークンの期限の目安: {tokenExpiresLabel})</>}
         </p>
       ) : (
         <p className="mt-2 rounded-lg bg-accent-soft px-3 py-2 text-xs text-accent-dark">
@@ -97,7 +97,7 @@ export function ConnectionPanel({
             value={token}
             onChange={(e) => setToken(e.target.value)}
             autoComplete="off"
-            placeholder="IGAA…"
+            placeholder="EAA…"
             className={`${INPUT} mt-1 block w-full`}
           />
         </label>

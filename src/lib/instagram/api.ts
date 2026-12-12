@@ -1,12 +1,14 @@
 import "server-only";
 
-// Instagram Graph API(「Instagram Login」方式。graph.instagram.com)の最小クライアント。
-// Facebookページは要らない。必要な権限は instagram_business_basic と instagram_business_content_publish。
-// 公式: https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/content-publishing
+// Instagram API(「統合ログイン(Unified Login)」方式。graph.facebook.com)の最小クライアント。
+// 新しいMetaアプリでは、この方式だけが使える。トークンは、アプリのダッシュボードで発行する「システムユーザーアクセストークン」
+// (有効期限なしを選べる)。必要な権限は instagram_basic と instagram_content_publish。Facebookページは要らない。
+// 公式: https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started
+//       https://developers.facebook.com/documentation/instagram-platform/content-publishing
 
-const HOST = "https://graph.instagram.com";
-/** バージョンを指定しない場合、Metaアプリを作った時点の最新版が使われる。固定したいときだけ環境変数で指定する(例: v27.0)。 */
-const VERSION = process.env.INSTAGRAM_API_VERSION?.trim();
+const HOST = "https://graph.facebook.com";
+/** 公式ドキュメントの例に合わせた版。変えたいときだけ環境変数で指定する(例: v28.0)。 */
+const VERSION = process.env.INSTAGRAM_API_VERSION?.trim() || "v27.0";
 const REQUEST_TIMEOUT_MS = 20_000;
 
 export class InstagramApiError extends Error {
@@ -57,38 +59,19 @@ async function call<T>(method: "GET" | "POST", path: string, token: string, para
 }
 
 export interface InstagramAccount {
-  /** 投稿などのAPIに使う、Instagramプロアカウントのユーザー ID */
+  /** 投稿などのAPIに使う、Instagramプロアカウントの ID */
   userId: string;
   username: string;
-  accountType: string;
 }
 
-/** トークンの持ち主のアカウント情報。連携の確認に使う。 */
+/** トークンに紐づくInstagramアカウント。連携の確認に使う(複数あるときは、最初の1つ)。 */
 export async function fetchAccount(token: string): Promise<InstagramAccount> {
-  const me = await call<{ id?: string; user_id?: string; username?: string; account_type?: string }>("GET", "me", token, {
-    fields: "user_id,username,account_type",
-  });
-  const userId = me.user_id || me.id;
-  if (!userId) throw new InstagramApiError("Instagramのアカウント情報を取得できませんでした。", 200);
-  return { userId, username: me.username ?? "", accountType: me.account_type ?? "" };
-}
-
-/** 長期トークンを更新する。発行から24時間以上たち、期限が切れていないトークンだけが対象。新しいトークンは、さらに60日有効。 */
-export async function refreshAccessToken(token: string): Promise<{ accessToken: string; expiresInSec: number }> {
-  const url = new URL(`${HOST}/refresh_access_token`);
-  url.searchParams.set("grant_type", "ig_refresh_token");
-  url.searchParams.set("access_token", token);
-  let res: Response;
-  try {
-    res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), cache: "no-store" });
-  } catch (error) {
-    throw new InstagramApiError(`Instagram APIに接続できませんでした(${error instanceof Error ? error.message : "通信エラー"})。`, 0);
+  const res = await call<{ data?: { id?: string; username?: string }[] }>("GET", "me/assigned_instagram_accounts", token, { fields: "id,username" });
+  const account = res.data?.find((a) => a.id);
+  if (!account?.id) {
+    throw new InstagramApiError("このトークンに紐づくInstagramアカウントが見つかりません。設定(ビジネスアセット)にInstagramアカウントを入れ、その設定でトークンを発行したか確認してください。", 200);
   }
-  const json = (await res.json().catch(() => null)) as { access_token?: string; expires_in?: number; error?: { message?: string; code?: number } } | null;
-  if (!res.ok || !json?.access_token) {
-    throw new InstagramApiError(`トークンの更新に失敗しました: ${json?.error?.message ?? `HTTP ${res.status}`}`, res.status, json?.error?.code);
-  }
-  return { accessToken: json.access_token, expiresInSec: json.expires_in ?? 60 * 24 * 60 * 60 };
+  return { userId: account.id, username: account.username ?? "" };
 }
 
 /** カルーセルの1枚ぶんの画像コンテナを作る。画像は、Instagramが取りに来られる公開URL(JPEG)であること。 */

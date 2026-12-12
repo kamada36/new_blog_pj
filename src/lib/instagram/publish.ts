@@ -9,7 +9,7 @@ import {
   waitForContainer,
 } from "./api";
 import { parseScript } from "./script";
-import { refreshTokenIfNeeded, requireConnection } from "./settings";
+import { requireConnection } from "./settings";
 
 // 承認済みの投稿を、Instagramへ投稿する。Netlifyの定期実行(1時間おき)と、管理画面の「今すぐ投稿」から呼ぶ。
 //
@@ -104,10 +104,9 @@ export async function publishPost(postId: string, budgetMs: number): Promise<Pub
 export async function publishDuePosts(budgetMs: number): Promise<PublishOutcome> {
   const now = new Date();
 
-  // 何もすることが無い回が大半なので、その回の実行時間(=Netlifyの利用量)を短くするため、3つの確認を並行して行う
+  // 何もすることが無い回が大半なので、その回の実行時間(=Netlifyの利用量)を短くするため、2つの確認を並行して行う
   // (Netlifyの関数と、DBの間は遠く、1回の問い合わせに時間がかかる)。
-  const [, stale, due] = await Promise.all([
-    refreshTokenIfNeeded(now),
+  const [stale, due] = await Promise.all([
     // 途中で打ち切られて「投稿中」のまま残ったものを、再開できる状態へ戻すための確認
     prisma.instagramPost.findMany({
       where: { status: "publishing", updatedAt: { lt: new Date(now.getTime() - STALE_PUBLISHING_MS) } },
