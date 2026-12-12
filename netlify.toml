@@ -17,8 +17,8 @@
 [functions."instagram-publish-scheduled"]
   schedule = "0 * * * *"
 
-# 運用の自動化(Search Console・GA4の日次取り込み)の起動役。日本時間の午前3時台に1日1回、取り込みを始める。
+# 運用の自動化(Search Console・GA4の日次取り込み)の起動役。日本時間の午前8時(UTC 23:00)に1日1回、取り込みを始める。
 # 重い処理は、バックグラウンド関数 ops-run-background(最大15分)が行う。実体は scripts/build-netlify-functions.mjs が出力する。
 # 定期実行は、本番(公開中)のデプロイだけで動く。
 [functions."ops-tick-scheduled"]
-  schedule = "30 18 * * *"
+  schedule = "0 23 * * *"

@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
+import { SEO_CONFIG } from "@/lib/seo/config";
 import { addDays, dateRange } from "./dates";
 
 // 管理画面「運用」の集計。取り込み済みの数字(OpsMetricDaily など)を、直近28日と、その前の28日で比べる。
@@ -96,7 +97,8 @@ export function classifyTraffic(source: string, medium: string): string {
   return "その他";
 }
 
-export async function loadOpsReport(options: { articleLimit?: number; queryLimit?: number } = {}): Promise<OpsReport> {
+export async function loadOpsReport(options: { articleLimit?: number; queryLimit?: number; windowDays?: number } = {}): Promise<OpsReport> {
+  const windowDays = Math.min(Math.max(1, Math.floor(options.windowDays ?? WINDOW_DAYS)), 90);
   const articleLimit = options.articleLimit ?? 50;
   const queryLimit = options.queryLimit ?? 30;
 
@@ -114,8 +116,8 @@ export async function loadOpsReport(options: { articleLimit?: number; queryLimit
   };
   if (!latest) return empty;
 
-  const currentRange = { start: addDays(latest, -(WINDOW_DAYS - 1)), end: latest };
-  const previousRange = { start: addDays(currentRange.start, -WINDOW_DAYS), end: addDays(currentRange.start, -1) };
+  const currentRange = { start: addDays(latest, -(windowDays - 1)), end: latest };
+  const previousRange = { start: addDays(currentRange.start, -windowDays), end: addDays(currentRange.start, -1) };
 
   const siteTotals = (range: { start: string; end: string }) =>
     prisma.$queryRaw<TotalsRow[]>`
@@ -208,4 +210,44 @@ export async function loadOpsReport(options: { articleLimit?: number; queryLimit
 
 export async function loadRecentRuns(limit = 10) {
   return prisma.opsRun.findMany({ orderBy: { startedAt: "desc" }, take: limit });
+}
+
+export interface NearMissQuery {
+  query: string;
+  articleId: string;
+  title: string;
+  slug: string;
+  impressions: number;
+  clicks: number;
+  position: number;
+}
+
+/**
+ * 「惜しいクエリ」: 掲載順位が5〜20位で、表示回数がある程度あるクエリ(あと少しの改善で上位に入りやすい)。
+ * 閾値は、リライト機能のSEO設定(SEO_CONFIG.gsc)と同じ。記事に紐づくクエリだけを、表示回数の多い順に返す。
+ */
+export async function loadNearMissQueries(range: { start: string; end: string }, limit = 5): Promise<NearMissQuery[]> {
+  const rows = await prisma.$queryRaw<
+    { query: string; articleId: string; impressions: bigint; clicks: bigint; position: number }[]
+  >`
+    SELECT "query", "articleId", SUM("impressions") AS impressions, SUM("clicks") AS clicks,
+           (SUM("position" * "impressions") / NULLIF(SUM("impressions"), 0))::float8 AS position
+    FROM "OpsQueryDaily"
+    WHERE "date" >= ${range.start} AND "date" <= ${range.end} AND "articleId" IS NOT NULL
+    GROUP BY "query", "articleId"
+    HAVING SUM("impressions") >= ${SEO_CONFIG.gsc.nearMissMinImpressions}
+       AND (SUM("position" * "impressions") / NULLIF(SUM("impressions"), 0)) BETWEEN ${SEO_CONFIG.gsc.positionMin} AND ${SEO_CONFIG.gsc.positionMax}
+    ORDER BY SUM("impressions") DESC, SUM("clicks") DESC
+    LIMIT ${limit}`;
+  const articles = await prisma.article.findMany({
+    where: { id: { in: [...new Set(rows.map((r) => r.articleId))] } },
+    select: { id: true, title: true, slug: true },
+  });
+  const byId = new Map(articles.map((a) => [a.id, a]));
+  return rows.flatMap((row) => {
+    const article = byId.get(row.articleId);
+    return article
+      ? [{ query: row.query, articleId: row.articleId, title: article.title, slug: article.slug, impressions: Number(row.impressions), clicks: Number(row.clicks), position: row.position }]
+      : [];
+  });
 }

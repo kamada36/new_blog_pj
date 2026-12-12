@@ -36,3 +36,21 @@ export function collectRange(days: number, now: Date = new Date()): { start: str
   const end = addDays(jstTodayKey(now), -1);
   return { start: addDays(end, -(span - 1)), end, days: span };
 }
+
+/** 日付キーの曜日(0=日 〜 6=土)。 */
+export function weekdayOfKey(key: string): number {
+  return new Date(`${key}T00:00:00Z`).getUTCDay();
+}
+
+/** 日付キーの属するISO週("2026-W50")。週は月曜始まりで、年をまたぐ週は木曜の属する年に数える。 */
+export function isoWeekKey(key: string): string {
+  const date = new Date(`${key}T00:00:00Z`);
+  const dayNumber = (date.getUTCDay() + 6) % 7; // 月曜=0
+  date.setUTCDate(date.getUTCDate() - dayNumber + 3); // その週の木曜
+  const year = date.getUTCFullYear();
+  const firstThursday = new Date(Date.UTC(year, 0, 4));
+  const firstDayNumber = (firstThursday.getUTCDay() + 6) % 7;
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - firstDayNumber + 3);
+  const week = 1 + Math.round((date.getTime() - firstThursday.getTime()) / (7 * DAY_MS));
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}

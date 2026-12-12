@@ -28,6 +28,7 @@ export default async function handler(): Promise<Response> {
   }
 }
 
-// 日本時間の午前3時台に、1日1回の取り込みを始める(UTC 18:30 = JST 3:30)。頻度を上げても1日1回に保たれるが、
+// 日本時間の午前8時に、1日1回の取り込みを始める(UTC 23:00 = JST 8:00)。月曜は、取り込みが終わったあとに、週次レポートがDiscordへ届く。
+// 頻度を上げても1日1回に保たれるが、
 // Netlifyの利用量(クレジット)が増えるため、今は1日1回にしている。
-export const config = { schedule: "30 18 * * *" };
+export const config = { schedule: "0 23 * * *" };

@@ -5,6 +5,8 @@ import { hasActiveRun, type CollectResult } from "@/lib/ops/collect";
 import { loadOpsReport, loadRecentRuns, WINDOW_DAYS, type Totals } from "@/lib/ops/report";
 import { contentPath } from "@/lib/slug";
 import { BarChart } from "@/components/admin/BarChart";
+import { describeDiscordConfig, readDiscordConfig } from "@/lib/ops/discord/config";
+import { DiscordPanel } from "./DiscordPanel";
 import { RunPanel } from "./RunPanel";
 
 // 運用: Search Console・GA4の数字を毎日取り込み、直近28日を、その前の28日と比べて見せる。
@@ -43,6 +45,7 @@ export default async function AdminOpsPage() {
   const [report, runs, running] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun()]);
   const gscConfigured = readGscCredentials().credentials !== null;
   const ga4Configured = readGa4PropertyId() !== null;
+  const discord = describeDiscordConfig(readDiscordConfig());
   const lastResult = runs.find((run) => run.status !== "running" && run.result)?.result as unknown as CollectResult | undefined;
 
   const { current, previous } = report.site;
@@ -70,7 +73,7 @@ export default async function AdminOpsPage() {
       <div>
         <h1 className="font-display text-xl font-black">運用</h1>
         <p className="mt-1 text-xs text-foreground-muted">
-          Search ConsoleとGA4の数字を、毎日(日本時間の午前3時台)自動で取り込みます。直近{WINDOW_DAYS}日を、その前の{WINDOW_DAYS}日と比べています。
+          Search ConsoleとGA4の数字を、毎日(日本時間の午前8時)自動で取り込みます。直近{WINDOW_DAYS}日を、その前の{WINDOW_DAYS}日と比べています。
           Search Consoleは2〜3日遅れで確定するため、最新の数日は後から少し変わります。
         </p>
       </div>
@@ -97,6 +100,22 @@ export default async function AdminOpsPage() {
           最新のデータ: {report.latest ?? "なし"}(日付はAPIが返した日付のまま。Search Consoleは米国太平洋時間、GA4はプロパティの時間帯です)。
           初回は「過去90日を取り込む」を押してください。
         </p>
+      </section>
+
+      {/* Discord連携 */}
+      <section className={`mt-6 ${CARD_CLASS}`}>
+        <h2 className="font-display text-sm font-bold">Discord連携</h2>
+        <p className="mt-2 text-xs">
+          投稿(週次レポート・アラート): <span className="font-semibold">{discord.posting ? "設定あり" : "未設定"}</span> / コマンド(/status など):{" "}
+          <span className="font-semibold">{discord.commands ? "設定あり" : "未設定"}</span>
+        </p>
+        {discord.missing.length > 0 && (
+          <p className="mt-1 text-[11px] text-foreground-muted">未設定の環境変数: {discord.missing.join(", ")}(設定の手順は docs/discord-setup.md)</p>
+        )}
+        <p className="mt-1 text-[11px] text-foreground-muted">週次レポートは、取り込みが終わった後に、週1回(月曜の朝)届きます。</p>
+        <div className="mt-3">
+          <DiscordPanel posting={discord.posting} commands={discord.commands} />
+        </div>
       </section>
 
       {!report.latest ? (

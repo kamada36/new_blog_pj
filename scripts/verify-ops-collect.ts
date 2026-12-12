@@ -256,12 +256,12 @@ async function main() {
 
   // ── 8. 日次の自動開始: 時刻前は動かない / 1日1回だけ ──
   const todayJstAt = (hour: number) => new Date(`${new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10)}T${String(hour).padStart(2, "0")}:00:00+09:00`);
-  assert.equal(await startDailyCollectIfDue(todayJstAt(2)), null, "午前3時前は始めない");
-  const first = await startDailyCollectIfDue(todayJstAt(3));
-  assert.ok(first, "午前3時以降で、今日の分が無ければ始める");
-  assert.equal(await startDailyCollectIfDue(todayJstAt(4)), null, "実行中は重ねて始めない");
+  assert.equal(await startDailyCollectIfDue(todayJstAt(6)), null, "午前7時前は始めない");
+  const first = await startDailyCollectIfDue(todayJstAt(7));
+  assert.ok(first, "午前7時以降で、今日の分が無ければ始める");
+  assert.equal(await startDailyCollectIfDue(todayJstAt(8)), null, "実行中は重ねて始めない");
   await executeCollectRun(first.runId);
-  assert.equal(await startDailyCollectIfDue(todayJstAt(5)), null, "今日の分が終わっていれば始めない");
+  assert.equal(await startDailyCollectIfDue(todayJstAt(9)), null, "今日の分が終わっていれば始めない");
 
   console.log("すべての確認に成功しました。");
   // KEEP_DATA=1 のときは、画面の確認用にデータを残す

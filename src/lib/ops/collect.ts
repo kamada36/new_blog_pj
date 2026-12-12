@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { collectRange, jstTodayKey } from "./dates";
+import { notifyAfterCollect } from "./afterCollect";
 import { buildArticleIndex } from "./paths";
 import { fetchGa4Daily, fetchGscDaily, type SourceStatus } from "./sources";
 import { upsertGa4Pages, upsertGa4Traffic, upsertGscPages, upsertGscQueries } from "./store";
@@ -126,6 +127,7 @@ export async function executeCollectRun(runId: string, options: { signal?: Abort
         finishedAt: new Date(),
       },
     });
+    await notifyAfterRun(runId);
   } catch (error) {
     console.error("[ops] 取り込みに失敗しました:", error);
     await prisma.opsRun
@@ -134,14 +136,24 @@ export async function executeCollectRun(runId: string, options: { signal?: Abort
         data: { status: "error", errorMessage: error instanceof Error ? error.message : String(error), finishedAt: new Date() },
       })
       .catch(() => undefined);
+    await notifyAfterRun(runId);
+  }
+}
+
+/** 取り込みの後の通知(Discord)。失敗しても、取り込みの結果には影響させない。 */
+async function notifyAfterRun(runId: string): Promise<void> {
+  try {
+    await notifyAfterCollect(runId);
+  } catch (error) {
+    console.error("[ops] 取り込み後の通知に失敗しました:", error);
   }
 }
 
 /**
  * 定期実行の入口。1日1回の取り込みを、まだ今日の分が無いときだけ始める(呼ばれる頻度が増えても、1日1回に保たれる)。
- * 日本時間の取り込み開始時刻(既定 午前3時)より前は何もしない。取り込みを始めたら、その実行IDを返す。
+ * 日本時間の取り込み開始時刻(午前7時)より前は何もしない。取り込みを始めたら、その実行IDを返す。
  */
-export const DAILY_COLLECT_HOUR_JST = 3;
+export const DAILY_COLLECT_HOUR_JST = 7;
 export const DAILY_COLLECT_DAYS = 7;
 
 export async function startDailyCollectIfDue(now: Date = new Date()): Promise<{ runId: string } | null> {

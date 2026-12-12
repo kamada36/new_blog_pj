@@ -5,7 +5,7 @@
 
 ## 仕組み
 
-- Netlifyの定期実行(`ops-tick-scheduled`)が、日本時間の午前3時30分ごろに1日1回、取り込みを始めます。重い処理は、バックグラウンド関数(`ops-run-background`、最大15分)が行います。
+- Netlifyの定期実行(`ops-tick-scheduled`)が、日本時間の午前8時に1日1回、取り込みを始めます。重い処理は、バックグラウンド関数(`ops-run-background`、最大15分)が行います。
 - 毎回、直近7日分を取り直して上書きします(Search Consoleの数字は2〜3日かけて確定するため)。失敗した日があっても、次の日の実行で補われます。
 - 画面の「直近7日 / 28日 / 過去90日を取り込む」ボタンで、すぐに取り込むこともできます。初回は「過去90日」を押してください。
 - 保存先は、日付×ページの数字(`OpsMetricDaily`)、日付×ページ×検索クエリ(`OpsQueryDaily`)、日付×ページ×流入元(`OpsTrafficDaily`)、実行の記録(`OpsRun`)です。
@@ -38,9 +38,13 @@
 
 ## 本番へ出すとき
 
-- 新しいテーブルを追加するため、**マイグレーション `20261212000000_add_ops_metrics` を本番(Supabase)に適用してから** `main` を反映します(Netlifyはマイグレーションを実行しません)。
+- 新しいテーブルを追加するため、**マイグレーション `20261212000000_add_ops_metrics` と `20261213000000_add_ops_settings_notifications` を本番(Supabase)に適用してから** `main` を反映します(Netlifyはマイグレーションを実行しません)。
 - 定期実行は、本番(公開中)のデプロイでだけ動きます。ブランチのデプロイでは動きません。
 - 定期実行の関数は、バックグラウンド関数を呼ぶ先に、Netlifyが渡す `DEPLOY_URL`(なければ `URL`)を使います。本番で初めて動かすときは、翌朝の「取り込みの履歴」に「自動」の行が出るかを確認してください。
+
+## Discord通知(段階2)
+
+取り込みが終わると、週1回の週次レポート・取り込みの失敗・データ更新の停止がDiscordへ届き、スラッシュコマンド(`/status` `/report` `/pause` `/resume` `/help`)も使えます。設定は [docs/discord-setup.md](discord-setup.md) を参照してください。Discordを設定しなければ、通知は何も送られず、取り込みは今までどおり動きます。
 
 ## 動作確認(開発者向け)
 
@@ -50,4 +54,5 @@ Googleの代わりに偽の応答を使い、DBへの保存・再取り込み・
 npx prisma dev --name opstest --detach          # 表示される postgres:// のURLを控える
 DIRECT_URL=<URL> DATABASE_URL=<URL> npx prisma migrate deploy
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-collect.ts
+DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-discord.ts   # Discord連携(署名・コマンド・通知の重複防止など)
 ```

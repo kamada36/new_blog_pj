@@ -572,3 +572,25 @@ model OpsRun {
 
   @@index([startedAt])
 }
+
+// 運用の自動化の設定(1行だけ。id は常に "default")。
+model OpsSetting {
+  id        String   @id @default("default")
+  /// true の間は、自動の変更・投稿を行わない(Discordの /pause、/resume で切り替える)。数字の取り込みと通知は止めない
+  paused    Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+}
+
+// Discordなどへ送った通知の記録。同じ key(例: "weekly-report:2026-W50")は1回しか送らないための印にも使う。
+model OpsNotification {
+  key     String   @id
+  /// "weekly-report" | "alert" | "test"
+  kind    String
+  /// 送り先のチャンネルID
+  channel String
+  ok      Boolean
+  error   String?
+  sentAt  DateTime @default(now())
+
+  @@index([kind, sentAt])
+}
