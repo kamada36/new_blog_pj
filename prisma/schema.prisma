@@ -485,3 +485,90 @@ model InstagramSetting {
   /// キャプションの末尾に付ける、記事への案内文({title} が記事のタイトルになる)
   captionGuide     String?
 }
+
+// ─── 運用の自動化(Search Console・GA4の日次スナップショット) ────────────────────────────────
+// 日付(date)は "YYYY-MM-DD" の文字列。Search Consoleの日付は米国太平洋時間、GA4の日付はプロパティのタイムゾーンで、
+// どちらもAPIが返した日付のまま保存する(日本時間への換算はしない)。
+// path は URL のパス部分を、デコードして末尾に「/」を付けた形(例: "/ai-era-transfer/"、トップは "/")。
+// 同じ (date, path) の行へ、Search Console由来の列とGA4由来の列を別々に書き込む(どちらかが未設定でも動く)。
+
+// 日付×ページごとの数字。記事のページなら articleId が入る。
+model OpsMetricDaily {
+  date      String
+  path      String
+  articleId String?
+
+  gscImpressions  Int   @default(0)
+  gscClicks       Int   @default(0)
+  /// 順位×表示回数の合計。期間の平均順位は gscPositionSum / gscImpressions で求める(日ごとの平均順位の単純平均は偏る)
+  gscPositionSum  Float @default(0)
+
+  ga4Views      Int @default(0)
+  ga4Users      Int @default(0)
+  ga4Sessions   Int @default(0)
+  /// ユーザーがページに関与した時間(秒)の合計
+  ga4EngagedSec Int @default(0)
+
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([date, path])
+  @@index([articleId, date])
+  @@index([date])
+}
+
+// 日付×ページ×検索クエリごとの、Search Consoleの実績。
+model OpsQueryDaily {
+  date        String
+  path        String
+  query       String
+  articleId   String?
+  impressions Int      @default(0)
+  clicks      Int      @default(0)
+  /// その日の平均順位
+  position    Float    @default(0)
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@id([date, path, query])
+  @@index([articleId, date])
+  @@index([date])
+}
+
+// 日付×ページ×流入元ごとの、GA4のセッション数(検索・X・Instagram・Threadsなどの見分けに使う)。
+model OpsTrafficDaily {
+  date      String
+  path      String
+  /// GA4の sessionSource(例: "google", "t.co", "l.instagram.com", "(direct)")
+  source    String
+  /// GA4の sessionMedium(例: "organic", "referral", "(none)")
+  medium    String
+  articleId String?
+  sessions  Int      @default(0)
+  views     Int      @default(0)
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([date, path, source, medium])
+  @@index([articleId, date])
+  @@index([date])
+}
+
+// 収集ジョブの実行記録(定期実行・管理画面からの手動実行)。
+model OpsRun {
+  id         String    @id @default(cuid())
+  /// "collect"(Search Console・GA4の取り込み)
+  kind       String
+  /// "running" | "done" | "error"
+  status     String    @default("running")
+  /// "schedule"(定期実行) | "manual"(管理画面から)
+  trigger    String    @default("schedule")
+  /// 取り込んだ期間(開始日・終了日の "YYYY-MM-DD" と、日数)
+  params     Json
+  /// 取り込み結果(件数、各データ源の状態やメッセージ)
+  result     Json?
+  errorMessage String?
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  /// 実行中は定期的に更新する。止まったものは「中断」とみなす
+  updatedAt  DateTime  @default(now()) @updatedAt
+
+  @@index([startedAt])
+}
