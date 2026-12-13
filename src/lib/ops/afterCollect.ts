@@ -13,7 +13,7 @@ import type { CollectResult } from "./collect";
 /** 最新のデータがこの日数より古ければ「更新が止まっている」とみなす(Search Consoleの遅れは2〜3日) */
 const STALE_DAYS = 4;
 
-const SOURCE_NAME = { gsc: "Search Console", ga4: "GA4" } as const;
+const SOURCE_NAME = { gsc: "Search Console", ga4: "GA4", instagram: "Instagram" } as const;
 
 export async function notifyAfterCollect(runId: string, now: Date = new Date()): Promise<void> {
   const config = readDiscordConfig();
@@ -29,7 +29,7 @@ export async function notifyAfterCollect(runId: string, now: Date = new Date()):
   }
 
   const result = run.result as unknown as CollectResult | null;
-  for (const source of ["gsc", "ga4"] as const) {
+  for (const source of ["gsc", "ga4", "instagram"] as const) {
     const summary = result?.[source];
     if (summary?.status === "error") {
       await sendAlertOnce(`source-error:${source}:${today}`, `${SOURCE_NAME[source]}のデータを取得できませんでした`, summary.reason ?? "原因は不明です。", config);

@@ -90,7 +90,7 @@ export function classifyTraffic(source: string, medium: string): string {
   const m = medium.toLowerCase();
   if (m === "organic") return "検索(Googleなど)";
   if (/(^|\.)t\.co$|^x\.com$|twitter/.test(s)) return "X";
-  if (s.includes("instagram")) return "Instagram";
+  if (s.includes("instagram") || s === "ig") return "Instagram";
   if (s.includes("threads")) return "Threads";
   if (s === "(direct)" || m === "(none)") return "直接・ブックマーク";
   if (m === "referral") return "その他のサイト";

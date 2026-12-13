@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { collectRange, jstTodayKey } from "./dates";
 import { notifyAfterCollect } from "./afterCollect";
 import { buildArticleIndex } from "./paths";
+import { collectInstagram } from "./social/instagram";
 import { fetchGa4Daily, fetchGscDaily, type SourceStatus } from "./sources";
 import { upsertGa4Pages, upsertGa4Traffic, upsertGscPages, upsertGscQueries } from "./store";
 
@@ -32,6 +33,8 @@ export interface SourceSummary {
 export interface CollectResult {
   gsc: SourceSummary;
   ga4: SourceSummary;
+  /** 段階3で追加。それ以前の実行の記録には無い */
+  instagram?: SourceSummary;
 }
 
 export class RunAlreadyActiveError extends Error {
@@ -114,16 +117,22 @@ export async function executeCollectRun(runId: string, options: { signal?: Abort
       ga4.counts.traffic = await upsertGa4Traffic(ga4Fetched.rows.traffic, ids);
     }
 
-    const result: CollectResult = { gsc, ga4 };
+    // Instagramの投稿ごとの反応・フォロワー数(連携していなければスキップ)。失敗しても、他の取り込みには影響させない
+    await heartbeat();
+    const instagram = await collectInstagram().catch(
+      (error): SourceSummary => ({ status: "error", reason: `Instagramの取り込みに失敗しました(${error instanceof Error ? error.message : String(error)})。`, counts: {} })
+    );
+
+    const result: CollectResult = { gsc, ga4, instagram };
     // 設定済みのデータ源がすべて失敗したときだけ「失敗」。未設定(スキップ)や0件は、失敗にしない
-    const statuses = [gsc.status, ga4.status];
+    const statuses = [gsc.status, ga4.status, instagram.status];
     const failed = statuses.includes("error") && !statuses.includes("ok");
     await prisma.opsRun.update({
       where: { id: runId },
       data: {
         status: failed ? "error" : "done",
         result: result as unknown as Prisma.InputJsonValue,
-        errorMessage: failed ? [gsc.reason, ga4.reason].filter(Boolean).join(" / ") : null,
+        errorMessage: failed ? [gsc.reason, ga4.reason, instagram.reason].filter(Boolean).join(" / ") : null,
         finishedAt: new Date(),
       },
     });

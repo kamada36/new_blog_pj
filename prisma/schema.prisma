@@ -594,3 +594,42 @@ model OpsNotification {
 
   @@index([kind, sentAt])
 }
+
+// SNS(Instagram・Threads・X)の投稿ごとの反応。1つの投稿の、取得した日ごとの「累計」の値(日ごとの増分ではない)。
+// 同じ日に何度取り込んでも、その日の行を上書きする。値が取れない項目は0のまま(取得できなかったことと、0件だったことは区別しない)。
+model OpsSocialMetricDaily {
+  /// "instagram" | "threads" | "x"
+  platform   String
+  /// そのSNS側の投稿ID(Instagramのメディアid、Threads・Xの投稿id)
+  externalId String
+  /// 取得した日(日本時間 "YYYY-MM-DD")
+  date       String
+  /// サイト側の投稿ID(InstagramPost の id、SnsPost の id)。紐づかなければ null
+  postRef    String?
+  articleId  String?
+  /// "carousel"(Instagramのカルーセル) | "main"(X・Threadsのメイン投稿) | "reply"(リンクを載せた返信)
+  kind       String   @default("main")
+  postedAt   DateTime?
+  views      Int      @default(0)
+  reach      Int      @default(0)
+  likes      Int      @default(0)
+  replies    Int      @default(0)
+  reposts    Int      @default(0)
+  saves      Int      @default(0)
+  shares     Int      @default(0)
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@id([platform, externalId, date])
+  @@index([platform, date])
+  @@index([articleId, date])
+}
+
+// SNSアカウントのフォロワー数。1日1行。
+model OpsAccountDaily {
+  platform  String
+  date      String
+  followers Int
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([platform, date])
+}

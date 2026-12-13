@@ -4,6 +4,7 @@ import { readGa4PropertyId } from "@/lib/ops/sources";
 import { hasActiveRun, type CollectResult } from "@/lib/ops/collect";
 import { loadOpsReport, loadRecentRuns, WINDOW_DAYS, type Totals } from "@/lib/ops/report";
 import { contentPath } from "@/lib/slug";
+import { engagementOf, loadSocialReport, PLATFORM_LABEL } from "@/lib/ops/social/report";
 import { BarChart } from "@/components/admin/BarChart";
 import { describeDiscordConfig, readDiscordConfig } from "@/lib/ops/discord/config";
 import { DiscordPanel } from "./DiscordPanel";
@@ -42,7 +43,7 @@ function formatPosition(position: number | null): string {
 }
 
 export default async function AdminOpsPage() {
-  const [report, runs, running] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun()]);
+  const [report, runs, running, social] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun(), loadSocialReport()]);
   const gscConfigured = readGscCredentials().credentials !== null;
   const ga4Configured = readGa4PropertyId() !== null;
   const discord = describeDiscordConfig(readDiscordConfig());
@@ -91,6 +92,11 @@ export default async function AdminOpsPage() {
             <span className="font-semibold">GA4:</span>{" "}
             {ga4Configured && gscConfigured ? (lastResult ? STATUS_LABEL[lastResult.ga4.status] : "設定あり(まだ取り込んでいません)") : "GA4_PROPERTY_ID が未設定です"}
             {lastResult?.ga4.reason && <span className="block text-foreground-muted">{lastResult.ga4.reason}</span>}
+          </li>
+          <li>
+            <span className="font-semibold">Instagram(投稿ごとの反応):</span>{" "}
+            {lastResult?.instagram ? STATUS_LABEL[lastResult.instagram.status] : "まだ取り込んでいません(連携していなければ、取り込まれません)"}
+            {lastResult?.instagram?.reason && <span className="block text-foreground-muted">{lastResult.instagram.reason}</span>}
           </li>
         </ul>
         <div className="mt-4">
@@ -260,6 +266,92 @@ export default async function AdminOpsPage() {
         </>
       )}
 
+      {/* SNSの反応 */}
+      <section className="mt-6">
+        <h2 className="font-display text-sm font-bold">SNSの反応(投稿ごと・最新の累計)</h2>
+        <p className="mt-1 text-[11px] text-foreground-muted">
+          Instagramは、取り込みのたびにAPIで取得します(閲覧・リーチ・保存・シェアは、インサイトの権限が必要です)。
+          X・Threadsは、スプレッドシートのGASが投稿結果を送ってきたものを表示します(設定は docs/sns-sync-setup.md)。
+        </p>
+        {!social.hasData ? (
+          <p className={`mt-3 ${CARD_CLASS} text-sm text-foreground-muted`}>まだSNSのデータがありません。</p>
+        ) : (
+          <>
+            <div className="mt-3 overflow-x-auto rounded-2xl border border-border bg-surface">
+              <table className="w-full min-w-[640px]">
+                <thead>
+                  <tr>
+                    <th className={TH}>SNS</th>
+                    <th className={`${TH} text-right`}>投稿(7日 / 28日)</th>
+                    <th className={`${TH} text-right`}>閲覧(7日)</th>
+                    <th className={`${TH} text-right`}>反応(7日)</th>
+                    <th className={`${TH} text-right`}>閲覧(28日)</th>
+                    <th className={`${TH} text-right`}>フォロワー</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {social.platforms.map((p) => (
+                    <tr key={p.platform} className="border-t border-border">
+                      <td className={TD}>{PLATFORM_LABEL[p.platform]}</td>
+                      <td className={`${TD} text-right`}>
+                        {p.posts7} / {p.posts28}
+                      </td>
+                      <td className={`${TD} text-right`}>{p.views7.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{p.engagement7.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{p.views28.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>
+                        {p.followers === null ? "–" : p.followers.toLocaleString()}
+                        {p.followersDelta7 !== null && <span className="ml-1 text-foreground-muted">({p.followersDelta7 > 0 ? "+" : ""}{p.followersDelta7})</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="mt-3 overflow-x-auto rounded-2xl border border-border bg-surface">
+              <table className="w-full min-w-[760px]">
+                <thead>
+                  <tr>
+                    <th className={TH}>記事</th>
+                    <th className={TH}>SNS</th>
+                    <th className={`${TH} text-right`}>閲覧</th>
+                    <th className={`${TH} text-right`}>リーチ</th>
+                    <th className={`${TH} text-right`}>いいね</th>
+                    <th className={`${TH} text-right`}>返信・コメント</th>
+                    <th className={`${TH} text-right`}>リポスト</th>
+                    <th className={`${TH} text-right`}>保存</th>
+                    <th className={`${TH} text-right`}>反応計</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {social.topPosts.map((r) => (
+                    <tr key={`${r.platform}-${r.externalId}`} className="border-t border-border">
+                      <td className={`${TD} max-w-[300px]`}>
+                        {r.slug ? (
+                          <Link href={contentPath(r.slug)} target="_blank" className="text-accent-dark hover:underline">
+                            {r.title}
+                          </Link>
+                        ) : (
+                          r.title
+                        )}
+                      </td>
+                      <td className={TD}>{PLATFORM_LABEL[r.platform]}</td>
+                      <td className={`${TD} text-right`}>{r.views.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{r.reach.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{r.likes.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{r.replies.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{r.reposts.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{r.saves.toLocaleString()}</td>
+                      <td className={`${TD} text-right`}>{engagementOf(r).toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+
       {/* 実行履歴 */}
       <section className="mt-6">
         <h2 className="font-display text-sm font-bold">取り込みの履歴</h2>
@@ -296,7 +388,7 @@ export default async function AdminOpsPage() {
                     <td className={`${TD} text-foreground-muted`}>
                       {run.errorMessage ??
                         (result
-                          ? `Search Console: ${STATUS_LABEL[result.gsc.status]}(${result.gsc.counts.pages ?? 0}ページ日・${result.gsc.counts.queries ?? 0}クエリ日) / GA4: ${STATUS_LABEL[result.ga4.status]}(${result.ga4.counts.pages ?? 0}ページ日)`
+                          ? `Search Console: ${STATUS_LABEL[result.gsc.status]}(${result.gsc.counts.pages ?? 0}ページ日・${result.gsc.counts.queries ?? 0}クエリ日) / GA4: ${STATUS_LABEL[result.ga4.status]}(${result.ga4.counts.pages ?? 0}ページ日)${result.instagram ? ` / Instagram: ${STATUS_LABEL[result.instagram.status]}(${result.instagram.counts.posts ?? 0}投稿)` : ""}`
                           : "")}
                     </td>
                   </tr>

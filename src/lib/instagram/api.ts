@@ -126,3 +126,8 @@ export async function fetchPermalink(mediaId: string, token: string): Promise<st
     return null;
   }
 }
+
+/** 読み取り用のGET(メディア・アカウントの情報、インサイト)。運用の数字の取り込みで使う。 */
+export async function graphGet<T>(path: string, token: string, params: Params = {}): Promise<T> {
+  return call<T>("GET", path, token, params);
+}

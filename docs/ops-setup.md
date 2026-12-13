@@ -38,13 +38,19 @@
 
 ## 本番へ出すとき
 
-- 新しいテーブルを追加するため、**マイグレーション `20261212000000_add_ops_metrics` と `20261213000000_add_ops_settings_notifications` を本番(Supabase)に適用してから** `main` を反映します(Netlifyはマイグレーションを実行しません)。
+- 新しいテーブルを追加するため、**マイグレーション `20261212000000_add_ops_metrics`・`20261213000000_add_ops_settings_notifications`・`20261214000000_add_ops_social_metrics` を本番(Supabase)に適用してから** `main` を反映します(Netlifyはマイグレーションを実行しません)。
 - 定期実行は、本番(公開中)のデプロイでだけ動きます。ブランチのデプロイでは動きません。
 - 定期実行の関数は、バックグラウンド関数を呼ぶ先に、Netlifyが渡す `DEPLOY_URL`(なければ `URL`)を使います。本番で初めて動かすときは、翌朝の「取り込みの履歴」に「自動」の行が出るかを確認してください。
 
 ## Discord通知(段階2)
 
 取り込みが終わると、週1回の週次レポート・取り込みの失敗・データ更新の停止がDiscordへ届き、スラッシュコマンド(`/status` `/report` `/pause` `/resume` `/help`)も使えます。設定は [docs/discord-setup.md](discord-setup.md) を参照してください。Discordを設定しなければ、通知は何も送られず、取り込みは今までどおり動きます。
+
+## SNSの反応(段階3)
+
+- **Instagram**: 取り込みのたびに、投稿から30日以内のカルーセルの数字(いいね・コメント・閲覧・リーチ・保存・シェア)とフォロワー数を、サイトが直接取得します。閲覧・リーチ・保存・シェアには、インサイトの権限が必要です([docs/instagram-setup.md](instagram-setup.md))。権限が無くても、いいね・コメント・フォロワー数は取れ、足りない旨が「運用」ページに出ます。
+- **X・Threads**: スプレッドシートのGASが、投稿結果をサイトへ送ります。設定は [docs/sns-sync-setup.md](sns-sync-setup.md) を参照してください(同じ設定で、サイトの投稿予定をシートへ自動で取り込むこともできます)。
+- 「運用」ページの「SNSの反応」と、Discordの週次レポートの「SNSの反応」に、プラットフォームごとの投稿数・閲覧・反応・フォロワーと、閲覧の多い投稿が載ります(リンクを載せた返信は、件数・合計に混ぜません)。
 
 ## 動作確認(開発者向け)
 
@@ -55,4 +61,6 @@ npx prisma dev --name opstest --detach          # 表示される postgres:// �
 DIRECT_URL=<URL> DATABASE_URL=<URL> npx prisma migrate deploy
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-collect.ts
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-discord.ts   # Discord連携(署名・コマンド・通知の重複防止など)
+DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-social.ts    # Instagramのインサイト・/api/sns-metrics・SNS集計
+node scripts/verify-gas-site-sync.mjs                                                 # GASのサイト連携(DB不要)
 ```

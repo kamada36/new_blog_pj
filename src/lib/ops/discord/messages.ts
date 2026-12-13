@@ -1,5 +1,6 @@
 import { contentPath } from "@/lib/slug";
 import type { NearMissQuery, OpsReport, Totals } from "../report";
+import { engagementOf, PLATFORM_LABEL, type SocialReport } from "../social/report";
 
 // Discordに送るメッセージの組み立て(純粋な関数。送信はしない)。
 // Discordの制限: 埋め込み(embed)は1メッセージ10個まで・全体で6000文字まで、タイトル256・説明4096・項目25個(名前256・値1024)。
@@ -96,6 +97,8 @@ export interface WeeklyReportInput {
   nearMiss: NearMissQuery[];
   siteUrl: string;
   paused: boolean;
+  /** SNSの反応(無い・取り込み前なら null か、hasData が false) */
+  social?: SocialReport | null;
 }
 
 const MIN_CLICKS_FOR_MOVER = 3;
@@ -105,7 +108,7 @@ function articleLink(siteUrl: string, title: string, slug: string): string {
 }
 
 export function buildWeeklyReport(input: WeeklyReportInput): DiscordMessage {
-  const { report, nearMiss, siteUrl, paused } = input;
+  const { report, nearMiss, siteUrl, paused, social } = input;
   const { current, previous } = report.site;
   const range = report.currentRange;
   const title = range ? `📊 週次レポート(${md(range.start)}〜${md(range.end)})` : "📊 週次レポート";
@@ -156,6 +159,8 @@ export function buildWeeklyReport(input: WeeklyReportInput): DiscordMessage {
     ],
   };
 
+  const socialEmbed: DiscordEmbed | null = social?.hasData ? buildSocialEmbed(social, siteUrl) : null;
+
   const traffic: DiscordEmbed = {
     title: "🚪 流入元(GA4のセッション)",
     color: COLOR_INFO,
@@ -167,7 +172,29 @@ export function buildWeeklyReport(input: WeeklyReportInput): DiscordMessage {
     },
   };
 
-  return enforceLimits({ embeds: [summary, highlights, traffic], components: adminLink(siteUrl, "管理画面で詳しく見る"), flags: FLAG_SILENT });
+  return enforceLimits({ embeds: [summary, highlights, ...(socialEmbed ? [socialEmbed] : []), traffic], components: adminLink(siteUrl, "管理画面で詳しく見る"), flags: FLAG_SILENT });
+}
+
+/** SNS(Instagram・Threads・X)の、直近7日の投稿数・反応と、閲覧の多い投稿。 */
+export function buildSocialEmbed(social: SocialReport, siteUrl: string): DiscordEmbed {
+  const lines = social.platforms.map((p) => {
+    const label = PLATFORM_LABEL[p.platform];
+    const followers = p.followers === null ? "" : ` / フォロワー ${p.followers.toLocaleString()}${p.followersDelta7 === null ? "" : `(前週比 ${p.followersDelta7 > 0 ? "🟢 +" : p.followersDelta7 < 0 ? "🔴 " : "±"}${p.followersDelta7})`}`;
+    return `• **${label}** 投稿${p.posts7}件(28日で${p.posts28}件)・閲覧 ${p.views7.toLocaleString()}・反応 ${p.engagement7.toLocaleString()}${followers}`;
+  });
+  const best = social.topPosts[0];
+  const fields = best
+    ? [
+        {
+          name: "👑 閲覧が多い投稿(28日)",
+          value: social.topPosts
+            .slice(0, 3)
+            .map((r) => `• ${PLATFORM_LABEL[r.platform]} ${r.slug ? `[${clip(r.title, 28)}](${siteUrl}${contentPath(r.slug)})` : clip(r.title, 28)} 閲覧 ${r.views.toLocaleString()}・反応 ${engagementOf(r)}`)
+            .join("\n"),
+        },
+      ]
+    : undefined;
+  return { title: "📣 SNSの反応", color: COLOR_INFO, description: lines.join("\n") || "データがありません。", fields };
 }
 
 /** データがまだ無いときの、週次レポートの代わりのメッセージ。 */
