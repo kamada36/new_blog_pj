@@ -126,6 +126,9 @@ model Article {
   // X・Threadsへの紹介投稿(SNS投稿キュー)
   snsPosts SnsPost[]
 
+  // 運用の自動化が作った、タイトル・メタディスクリプションの変更案と、その評価
+  opsProposals OpsProposal[]
+
   // Instagramへの紹介投稿(スライド画像のカルーセル)
   instagramPosts InstagramPost[]
 
@@ -578,6 +581,12 @@ model OpsSetting {
   id        String   @id @default("default")
   /// true の間は、自動の変更・投稿を行わない(Discordの /pause、/resume で切り替える)。数字の取り込みと通知は止めない
   paused    Boolean  @default(false)
+  /// タイトル・メタの最適化の動作: "shadow"(案を記録するだけで、変更しない) | "approval"(案を作り、承認されたものだけ変更する) | "auto"(上限の範囲で、自動で変更する)
+  optimizeMode    String   @default("shadow")
+  /// 1週間(直近7日)に、変更案を作る・変更する数の上限
+  weeklyCap       Int      @default(3)
+  /// 最適化の仕組みを使い始めた日時(シャドーモードの経過日数の表示に使う)
+  shadowStartedAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
 
@@ -632,4 +641,50 @@ model OpsAccountDaily {
   updatedAt DateTime @default(now()) @updatedAt
 
   @@id([platform, date])
+}
+
+// 運用の自動化が作った、記事のタイトル(metaTitle)・メタディスクリプションの変更案。
+// 変更したあとは、変更前の28日と変更後の28日を比べて評価し、はっきり悪化していれば、変更前の値へ自動で戻す。
+model OpsProposal {
+  id        String @id @default(cuid())
+  articleId String
+  /// 今は "meta"(タイトル・メタディスクリプション)だけ
+  kind      String @default("meta")
+  /// "shadow"(シャドーモードで作った案。変更していない) | "pending"(承認待ち) | "applied"(変更済み・評価待ち)
+  /// | "kept"(評価して、そのまま残した) | "reverted"(評価の結果、元に戻した) | "rejected"(却下) | "superseded"(その後に記事が編集されたため無効)
+  /// | "nochange"(案を作ったが、いまの値のほうが良いと判断した)
+  status    String
+
+  /// 変更前・変更後の metaTitle / metaDescription(変更しない項目は、変更前と同じ値)
+  beforeMetaTitle       String  @default("")
+  beforeMetaDescription String  @default("")
+  afterMetaTitle        String  @default("")
+  afterMetaDescription  String  @default("")
+  changesTitle          Boolean @default(false)
+  changesDescription    Boolean @default(false)
+
+  /// 変更案を選んだ根拠(候補と点数・対象のクエリ・見込みのクリック数)
+  reason    Json?
+  /// 案を作ったAIモデルのID
+  model     String  @default("")
+  /// 変更した日の直前28日の実績(表示回数・クリック・順位・閲覧)
+  baseline  Json?
+  /// 評価の結果(変更後28日の実績・判定・理由)
+  evaluation Json?
+  /// この日(日本時間 yyyy-MM-dd)以降のデータで、評価する
+  evaluateAfter String?
+  /// 表示回数が足りず、評価を延ばした回数
+  extensions Int @default(0)
+  /// "auto"(自動) | "admin"(管理画面での操作)
+  appliedBy String?
+
+  createdAt   DateTime  @default(now())
+  appliedAt   DateTime?
+  evaluatedAt DateTime?
+  revertedAt  DateTime?
+
+  article Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([articleId, createdAt])
 }

@@ -38,7 +38,7 @@
 
 ## 本番へ出すとき
 
-- 新しいテーブルを追加するため、**マイグレーション `20261212000000_add_ops_metrics`・`20261213000000_add_ops_settings_notifications`・`20261214000000_add_ops_social_metrics` を本番(Supabase)に適用してから** `main` を反映します(Netlifyはマイグレーションを実行しません)。
+- 新しいテーブルを追加するため、**マイグレーション `20261212000000_add_ops_metrics`・`20261213000000_add_ops_settings_notifications`・`20261214000000_add_ops_social_metrics`・`20261215000000_add_ops_optimize` を本番(Supabase)に適用してから** `main` を反映します(Netlifyはマイグレーションを実行しません)。
 - 定期実行は、本番(公開中)のデプロイでだけ動きます。ブランチのデプロイでは動きません。
 - 定期実行の関数は、バックグラウンド関数を呼ぶ先に、Netlifyが渡す `DEPLOY_URL`(なければ `URL`)を使います。本番で初めて動かすときは、翌朝の「取り込みの履歴」に「自動」の行が出るかを確認してください。
 
@@ -52,6 +52,10 @@
 - **X・Threads**: スプレッドシートのGASが、投稿結果をサイトへ送ります。設定は [docs/sns-sync-setup.md](sns-sync-setup.md) を参照してください(同じ設定で、サイトの投稿予定をシートへ自動で取り込むこともできます)。
 - 「運用」ページの「SNSの反応」と、Discordの週次レポートの「SNSの反応」に、プラットフォームごとの投稿数・閲覧・反応・フォロワーと、閲覧の多い投稿が載ります(リンクを載せた返信は、件数・合計に混ぜません)。
 
+## タイトル・メタの最適化(段階4)
+
+取り込みのあとに、検索結果でクリックされにくい記事のタイトル・メタディスクリプションの案をAIが作り、28日後に評価して、悪化していれば元に戻します。**初期値はシャドーモード(案を記録するだけで、記事は変えません)**です。仕組み・モード・評価の基準は [docs/ops-optimize.md](ops-optimize.md) を参照してください。
+
 ## 動作確認(開発者向け)
 
 Googleの代わりに偽の応答を使い、DBへの保存・再取り込み・片方だけ失敗したときの扱い・ページ送り・1日1回の起動制御を確かめるスクリプトがあります。**使い捨てのローカルDBでだけ**実行してください(localhost以外のDBなら実行を拒否します)。
@@ -62,5 +66,6 @@ DIRECT_URL=<URL> DATABASE_URL=<URL> npx prisma migrate deploy
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-collect.ts
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-discord.ts   # Discord連携(署名・コマンド・通知の重複防止など)
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-social.ts    # Instagramのインサイト・/api/sns-metrics・SNS集計
+DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-optimize.ts   # タイトル・メタの最適化(候補・案・評価・自動の取り消し)
 node scripts/verify-gas-site-sync.mjs                                                 # GASのサイト連携(DB不要)
 ```

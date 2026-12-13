@@ -1,9 +1,13 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { headers } from "next/headers";
 import { getSessionUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { purgeCloudflareHtmlAfterResponse } from "@/lib/revalidateSite";
+import { applyProposal, rejectProposal, revertProposal } from "@/lib/ops/optimize/apply";
+import { isOptimizeMode, updateOptimizeSettings } from "@/lib/ops/optimize/settings";
 import { createCollectRun, RunAlreadyActiveError } from "@/lib/ops/collect";
 import { dispatchCollectRun } from "@/lib/ops/start";
 import { registerCommands } from "@/lib/ops/discord/api";
@@ -85,4 +89,31 @@ export async function registerDiscordCommandsAction(): Promise<DiscordActionResu
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+// ─── タイトル・メタの最適化 ───────────────────────────────────────────────
+
+/** 動作(シャドー / 承認制 / 自動)と、1週間の上限を保存する。 */
+export async function saveOptimizeSettingsAction(input: { mode: string; weeklyCap: number }): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  if (!isOptimizeMode(input.mode)) return { ok: false, error: "動作の指定が正しくありません。" };
+  try {
+    await updateOptimizeSettings({ mode: input.mode, weeklyCap: input.weeklyCap });
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "保存できませんでした。" };
+  }
+  revalidatePath("/admin/ops");
+  return { ok: true };
+}
+
+/** 変更案の適用・却下・元に戻す。記事に書き込むのは、metaTitle と metaDescription だけ。 */
+export async function proposalAction(input: { id: string; action: "apply" | "reject" | "revert" }): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  if (typeof input.id !== "string" || !input.id) return { ok: false, error: "案の指定が正しくありません。" };
+  const result =
+    input.action === "apply" ? await applyProposal(input.id, "admin") : input.action === "reject" ? await rejectProposal(input.id) : input.action === "revert" ? await revertProposal(input.id) : null;
+  if (!result) return { ok: false, error: "操作の指定が正しくありません。" };
+  revalidatePath("/admin/ops");
+  if (result.ok && input.action !== "reject") purgeCloudflareHtmlAfterResponse();
+  return result;
 }

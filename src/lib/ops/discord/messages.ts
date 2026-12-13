@@ -1,5 +1,7 @@
 import { contentPath } from "@/lib/slug";
 import type { NearMissQuery, OpsReport, Totals } from "../report";
+import { MODE_LABEL } from "../optimize/settings";
+import type { OptimizeOverview } from "../optimize/overview";
 import { engagementOf, PLATFORM_LABEL, type SocialReport } from "../social/report";
 
 // Discordに送るメッセージの組み立て(純粋な関数。送信はしない)。
@@ -99,6 +101,8 @@ export interface WeeklyReportInput {
   paused: boolean;
   /** SNSの反応(無い・取り込み前なら null か、hasData が false) */
   social?: SocialReport | null;
+  /** タイトル・メタの最適化の状況(段階4)。案がまだ無ければ出さない */
+  optimize?: OptimizeOverview | null;
 }
 
 const MIN_CLICKS_FOR_MOVER = 3;
@@ -108,7 +112,7 @@ function articleLink(siteUrl: string, title: string, slug: string): string {
 }
 
 export function buildWeeklyReport(input: WeeklyReportInput): DiscordMessage {
-  const { report, nearMiss, siteUrl, paused, social } = input;
+  const { report, nearMiss, siteUrl, paused, social, optimize } = input;
   const { current, previous } = report.site;
   const range = report.currentRange;
   const title = range ? `📊 週次レポート(${md(range.start)}〜${md(range.end)})` : "📊 週次レポート";
@@ -160,6 +164,7 @@ export function buildWeeklyReport(input: WeeklyReportInput): DiscordMessage {
   };
 
   const socialEmbed: DiscordEmbed | null = social?.hasData ? buildSocialEmbed(social, siteUrl) : null;
+  const optimizeEmbed: DiscordEmbed | null = optimize && optimize.proposals.length > 0 ? buildOptimizeEmbed(optimize, siteUrl) : null;
 
   const traffic: DiscordEmbed = {
     title: "🚪 流入元(GA4のセッション)",
@@ -172,7 +177,7 @@ export function buildWeeklyReport(input: WeeklyReportInput): DiscordMessage {
     },
   };
 
-  return enforceLimits({ embeds: [summary, highlights, ...(socialEmbed ? [socialEmbed] : []), traffic], components: adminLink(siteUrl, "管理画面で詳しく見る"), flags: FLAG_SILENT });
+  return enforceLimits({ embeds: [summary, highlights, ...(socialEmbed ? [socialEmbed] : []), ...(optimizeEmbed ? [optimizeEmbed] : []), traffic], components: adminLink(siteUrl, "管理画面で詳しく見る"), flags: FLAG_SILENT });
 }
 
 /** SNS(Instagram・Threads・X)の、直近7日の投稿数・反応と、閲覧の多い投稿。 */
@@ -195,6 +200,24 @@ export function buildSocialEmbed(social: SocialReport, siteUrl: string): Discord
       ]
     : undefined;
   return { title: "📣 SNSの反応", color: COLOR_INFO, description: lines.join("\n") || "データがありません。", fields };
+}
+
+/** タイトル・メタの最適化: 動作モード・直近7日の動き・承認待ち(シャドー)の案。 */
+export function buildOptimizeEmbed(optimize: OptimizeOverview, siteUrl: string): DiscordEmbed {
+  const { settings, week } = optimize;
+  const lines = [`動作: **${MODE_LABEL[settings.mode]}**${settings.mode === "shadow" ? `(${optimize.shadowDay}日目・2週間が目安)` : ""}${settings.paused ? " ⏸ 一時停止中" : ""}`];
+  lines.push(`直近7日: 案${week.created}件 / 変更${week.applied}件 / 承認待ち${week.pending}件 / シャドー${week.shadow}件`);
+  if (week.evaluated > 0) lines.push(`評価: ${week.evaluated}件(改善${week.improved}・悪化${week.worse}・元に戻した${week.reverted})`);
+  const waiting = optimize.proposals.filter((p) => p.status === "pending" || p.status === "shadow").slice(0, 3);
+  const fields = waiting.length
+    ? [
+        {
+          name: settings.mode === "shadow" ? "📝 シャドーの案(変更はしていません)" : "📝 承認待ちの案",
+          value: waiting.map((p) => `• ${articleLink(siteUrl, p.title, p.slug)}\n　「${clip(p.beforeMetaTitle || p.title, 24)}」→「${clip(p.changesTitle ? p.afterMetaTitle : p.beforeMetaTitle || p.title, 24)}」${p.changesDescription ? "+説明文" : ""}`).join("\n"),
+        },
+      ]
+    : undefined;
+  return { title: "🛠 タイトル・メタの最適化", color: COLOR_INFO, description: lines.join("\n"), fields };
 }
 
 /** データがまだ無いときの、週次レポートの代わりのメッセージ。 */

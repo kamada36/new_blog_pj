@@ -58,7 +58,7 @@ CSVの貼り付けも、そのまま使えます(サイト連携は、足した�
 
 ## 本番へ出すとき(あなたの指示があるまで、やりません)
 
-- マイグレーション `20261212000000_add_ops_metrics`・`20261213000000_add_ops_settings_notifications`・`20261214000000_add_ops_social_metrics` を、本番(Supabase)に適用してから `main` を反映する。
+- マイグレーション `20261212000000_add_ops_metrics`・`20261213000000_add_ops_settings_notifications`・`20261214000000_add_ops_social_metrics`・`20261215000000_add_ops_optimize` を、本番(Supabase)に適用してから `main` を反映する。
 - Netlifyに `SNS_QUEUE_TOKEN` を登録する。環境変数は、デプロイし直すと反映されます。
 - そのあとで、GASの設定(手順3)を行う。
 

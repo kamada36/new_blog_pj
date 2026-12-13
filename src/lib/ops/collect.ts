@@ -1,7 +1,9 @@
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { collectRange, jstTodayKey } from "./dates";
+import { notifyRevalidation } from "@/lib/ai/jobs/revalidate";
 import { notifyAfterCollect } from "./afterCollect";
+import { runOptimizeStep, type OptimizeSummary } from "./optimize/run";
 import { buildArticleIndex } from "./paths";
 import { collectInstagram } from "./social/instagram";
 import { fetchGa4Daily, fetchGscDaily, type SourceStatus } from "./sources";
@@ -35,6 +37,8 @@ export interface CollectResult {
   ga4: SourceSummary;
   /** 段階3で追加。それ以前の実行の記録には無い */
   instagram?: SourceSummary;
+  /** 段階4で追加。タイトル・メタの最適化の、この回の結果 */
+  optimize?: OptimizeSummary;
 }
 
 export class RunAlreadyActiveError extends Error {
@@ -123,7 +127,15 @@ export async function executeCollectRun(runId: string, options: { signal?: Abort
       (error): SourceSummary => ({ status: "error", reason: `Instagramの取り込みに失敗しました(${error instanceof Error ? error.message : String(error)})。`, counts: {} })
     );
 
-    const result: CollectResult = { gsc, ga4, instagram };
+    // タイトル・メタの最適化(評価と、変更案の作成)。失敗しても、取り込みの結果には影響させない
+    await heartbeat();
+    const optimize = await runOptimizeStep({ heartbeat }).catch(
+      (error): OptimizeSummary => ({ status: "error", reason: `最適化に失敗しました(${error instanceof Error ? error.message : String(error)})。`, mode: "shadow", evaluated: [], created: [], errors: [] })
+    );
+    // 本番のバックグラウンド関数で記事を変更したときは、公開ページのキャッシュの更新を依頼する(それ以外では何もしない)
+    await notifyRevalidation((process.env.DEPLOY_URL || process.env.URL || "").replace(/\/+$/, "") || undefined);
+
+    const result: CollectResult = { gsc, ga4, instagram, optimize };
     // 設定済みのデータ源がすべて失敗したときだけ「失敗」。未設定(スキップ)や0件は、失敗にしない
     const statuses = [gsc.status, ga4.status, instagram.status];
     const failed = statuses.includes("error") && !statuses.includes("ok");

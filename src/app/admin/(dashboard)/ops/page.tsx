@@ -7,7 +7,9 @@ import { contentPath } from "@/lib/slug";
 import { engagementOf, loadSocialReport, PLATFORM_LABEL } from "@/lib/ops/social/report";
 import { BarChart } from "@/components/admin/BarChart";
 import { describeDiscordConfig, readDiscordConfig } from "@/lib/ops/discord/config";
+import { loadOptimizeOverview, type ProposalRow } from "@/lib/ops/optimize/overview";
 import { DiscordPanel } from "./DiscordPanel";
+import { OptimizePanel, type ProposalItem } from "./OptimizePanel";
 import { RunPanel } from "./RunPanel";
 
 // 運用: Search Console・GA4の数字を毎日取り込み、直近28日を、その前の28日と比べて見せる。
@@ -42,8 +44,39 @@ function formatPosition(position: number | null): string {
   return position === null ? "–" : position.toFixed(1);
 }
 
+const VERDICT_LABEL: Record<string, string> = { improved: "改善", neutral: "変化なし", worse: "悪化", inconclusive: "判定できず(表示回数が少ない)" };
+
+/** 評価の結果を、1行の文章にする(変更前後のCTR・順位つき)。 */
+function evaluationText(e: ProposalRow["evaluation"]): string | null {
+  if (!e?.verdict) return null;
+  const pct = (v: { ctr: number } | undefined) => (v ? `${(v.ctr * 100).toFixed(1)}%` : "–");
+  const detail = e.before && e.after ? `(CTR ${pct(e.before)} → ${pct(e.after)}・順位 ${formatPosition(e.before.position)} → ${formatPosition(e.after.position)})` : "";
+  return `評価: ${VERDICT_LABEL[e.verdict] ?? e.verdict}${detail}${e.note ? ` ※${e.note}` : ""}`;
+}
+
+function toProposalItem(p: ProposalRow): ProposalItem {
+  return {
+    id: p.id,
+    title: p.title,
+    path: contentPath(p.slug),
+    status: p.status,
+    changesTitle: p.changesTitle,
+    changesDescription: p.changesDescription,
+    beforeTitle: p.beforeMetaTitle || `${p.title}(記事タイトル)`,
+    afterTitle: p.afterMetaTitle,
+    beforeDescription: p.beforeMetaDescription,
+    afterDescription: p.afterMetaDescription,
+    createdAt: formatDateTime(p.createdAt),
+    appliedAt: p.appliedAt ? formatDateTime(p.appliedAt) : null,
+    evaluateAfter: p.evaluateAfter,
+    opportunity: p.opportunity,
+    queries: p.queries.map((q) => `${q.query}(${q.position.toFixed(1)}位)`),
+    evaluation: evaluationText(p.evaluation),
+  };
+}
+
 export default async function AdminOpsPage() {
-  const [report, runs, running, social] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun(), loadSocialReport()]);
+  const [report, runs, running, social, optimize] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun(), loadSocialReport(), loadOptimizeOverview()]);
   const gscConfigured = readGscCredentials().credentials !== null;
   const ga4Configured = readGa4PropertyId() !== null;
   const discord = describeDiscordConfig(readDiscordConfig());
@@ -352,6 +385,20 @@ export default async function AdminOpsPage() {
         )}
       </section>
 
+      {/* タイトル・メタの最適化 */}
+      <section className={`mt-6 ${CARD_CLASS}`}>
+        <h2 className="font-display text-sm font-bold">タイトル・メタディスクリプションの最適化</h2>
+        <p className="mt-1 text-[11px] text-foreground-muted">
+          検索結果に出ているのに、順位のわりにクリックされていない記事を選び、AIが案を作ります。取り込みのたびに、直近7日の上限の範囲で作ります。
+          変更したものは、変更前の28日と、変更後の28日を比べて評価し、はっきり悪化していれば、変更前の値へ自動で戻します。本文・記事タイトル・URLは変えません。
+          {optimize.settings.mode === "shadow" && ` シャドーモードは${optimize.shadowDay}日目です(最初の2週間は、案を確認するだけにするのがおすすめです)。`}
+          {` 直近7日に作った案: ${optimize.usedThisWeek} / ${optimize.settings.weeklyCap}件`}
+        </p>
+        <div className="mt-3">
+          <OptimizePanel mode={optimize.settings.mode} weeklyCap={optimize.settings.weeklyCap} paused={optimize.settings.paused} proposals={optimize.proposals.map(toProposalItem)} />
+        </div>
+      </section>
+
       {/* 実行履歴 */}
       <section className="mt-6">
         <h2 className="font-display text-sm font-bold">取り込みの履歴</h2>
@@ -388,7 +435,7 @@ export default async function AdminOpsPage() {
                     <td className={`${TD} text-foreground-muted`}>
                       {run.errorMessage ??
                         (result
-                          ? `Search Console: ${STATUS_LABEL[result.gsc.status]}(${result.gsc.counts.pages ?? 0}ページ日・${result.gsc.counts.queries ?? 0}クエリ日) / GA4: ${STATUS_LABEL[result.ga4.status]}(${result.ga4.counts.pages ?? 0}ページ日)${result.instagram ? ` / Instagram: ${STATUS_LABEL[result.instagram.status]}(${result.instagram.counts.posts ?? 0}投稿)` : ""}`
+                          ? `Search Console: ${STATUS_LABEL[result.gsc.status]}(${result.gsc.counts.pages ?? 0}ページ日・${result.gsc.counts.queries ?? 0}クエリ日) / GA4: ${STATUS_LABEL[result.ga4.status]}(${result.ga4.counts.pages ?? 0}ページ日)${result.instagram ? ` / Instagram: ${STATUS_LABEL[result.instagram.status]}(${result.instagram.counts.posts ?? 0}投稿)` : ""}${result.optimize ? ` / 最適化: ${result.optimize.status === "ok" ? `案${result.optimize.created.length}件・評価${result.optimize.evaluated.length}件` : result.optimize.reason ?? result.optimize.errors[0] ?? "エラー"}` : ""}`
                           : "")}
                     </td>
                   </tr>

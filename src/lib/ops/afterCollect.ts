@@ -3,6 +3,7 @@ import { addDays, jstTodayKey } from "./dates";
 import { readDiscordConfig } from "./discord/config";
 import { sendAlertOnce, sendWeeklyReportIfDue } from "./discord/notify";
 import type { CollectResult } from "./collect";
+import { clip } from "./discord/messages";
 
 // 取り込みが終わったあとの通知。Discordが未設定なら、何もしない(DBも触らない)。
 //   - 取り込み自体の失敗、片方のデータ源(Search Console / GA4)だけの失敗 → アラート(同じ内容は1日1通まで)
@@ -34,6 +35,21 @@ export async function notifyAfterCollect(runId: string, now: Date = new Date()):
     if (summary?.status === "error") {
       await sendAlertOnce(`source-error:${source}:${today}`, `${SOURCE_NAME[source]}のデータを取得できませんでした`, summary.reason ?? "原因は不明です。", config);
     }
+  }
+
+  // タイトル・メタの最適化: 自動で変更したとき・評価の結果、元に戻したとき・最適化自体の失敗を知らせる
+  const optimize = result?.optimize;
+  for (const item of optimize?.created ?? []) {
+    if (item.status !== "applied") continue;
+    const parts = [item.changesTitle ? `タイトル: 「${clip(item.beforeTitle, 30)}」→「${clip(item.afterTitle, 30)}」` : null, item.changesDescription ? "メタディスクリプションも変更" : null].filter(Boolean);
+    await sendAlertOnce(`opt-applied:${item.id}`, "タイトル・メタを自動で変更しました", `「${clip(item.title, 40)}」\n${parts.join("\n")}\n28日後に、変更前と比べて評価します(悪化していれば自動で元に戻します)。`, config);
+  }
+  for (const item of optimize?.evaluated ?? []) {
+    if (!item.reverted) continue;
+    await sendAlertOnce(`opt-reverted:${item.id}`, "タイトル・メタの変更を元に戻しました", `「${clip(item.title, 40)}」\n${item.reason}`, config);
+  }
+  if (optimize?.status === "error") {
+    await sendAlertOnce(`optimize-error:${today}`, "タイトル・メタの最適化に失敗しました", [optimize.reason, ...optimize.errors].filter(Boolean).join("\n").slice(0, 900) || "原因は不明です。", config);
   }
 
   const latest = (await prisma.opsMetricDaily.aggregate({ _max: { date: true } }))._max.date;

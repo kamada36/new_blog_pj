@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { addDays, isoWeekKey, jstTodayKey } from "../dates";
 import { loadNearMissQueries, loadOpsReport } from "../report";
+import { loadOptimizeOverview } from "../optimize/overview";
 import { loadSocialReport } from "../social/report";
 import { postChannelMessage } from "./api";
 import { readDiscordConfig, type DiscordConfig } from "./config";
@@ -67,8 +68,8 @@ export async function buildWeeklyReportMessage(): Promise<DiscordMessage> {
   const siteUrl = siteBaseUrl();
   const [report, setting] = await Promise.all([loadOpsReport({ windowDays: 7, articleLimit: 50 }), prisma.opsSetting.findUnique({ where: { id: "default" } })]);
   if (!report.latest) return buildNoDataReport(siteUrl);
-  const [nearMiss, social] = await Promise.all([loadNearMissQueries({ start: addDays(report.latest, -27), end: report.latest }, 5), loadSocialReport()]);
-  return buildWeeklyReport({ report, nearMiss, siteUrl, paused: setting?.paused ?? false, social });
+  const [nearMiss, social, optimize] = await Promise.all([loadNearMissQueries({ start: addDays(report.latest, -27), end: report.latest }, 5), loadSocialReport(), loadOptimizeOverview()]);
+  return buildWeeklyReport({ report, nearMiss, siteUrl, paused: setting?.paused ?? false, social, optimize });
 }
 
 /**
