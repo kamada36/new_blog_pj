@@ -24,8 +24,8 @@ export function siteBaseUrl(env: Record<string, string | undefined> = process.en
 
 interface SendOptions {
   key: string;
-  kind: "weekly-report" | "alert" | "test";
-  channel: "report" | "alert";
+  kind: "weekly-report" | "alert" | "test" | "approval";
+  channel: "report" | "alert" | "approval";
   message: DiscordMessage;
   config?: DiscordConfig;
   /** true なら、すでに送った key でも、もう一度送る(手動の「今すぐ送る」用) */
@@ -35,7 +35,7 @@ interface SendOptions {
 /** key で重複を防ぎながら、チャンネルへ送る。 */
 export async function sendOnce(options: SendOptions): Promise<SendOutcome> {
   const config = options.config ?? readDiscordConfig();
-  const channelId = options.channel === "alert" ? config.alertChannel : config.reportChannel;
+  const channelId = options.channel === "alert" ? config.alertChannel : options.channel === "approval" ? config.approvalChannel : config.reportChannel;
   if (!config.botToken || !channelId) return { status: "skipped", reason: "Discordの投稿先(DISCORD_BOT_TOKEN・チャンネルID)が未設定です。" };
 
   if (!options.force) {

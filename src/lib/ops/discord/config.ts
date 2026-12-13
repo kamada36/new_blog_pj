@@ -7,6 +7,7 @@
 //   DISCORD_OWNER_USER_ID  操作を許可する人のユーザーID(あなた)。この人以外のコマンドは断る
 //   DISCORD_CHANNEL_REPORT 週次レポートを送るチャンネルのID
 //   DISCORD_CHANNEL_ALERT  異常の通知を送るチャンネルのID(未設定ならレポートと同じチャンネル)
+//   DISCORD_CHANNEL_APPROVAL 承認待ちの案(承認・却下のボタンつき)を送るチャンネルのID(未設定ならレポートと同じチャンネル)
 
 export interface DiscordConfig {
   appId: string | null;
@@ -16,6 +17,7 @@ export interface DiscordConfig {
   ownerUserId: string | null;
   reportChannel: string | null;
   alertChannel: string | null;
+  approvalChannel: string | null;
 }
 
 type Env = Record<string, string | undefined>;
@@ -35,6 +37,7 @@ export function readDiscordConfig(env: Env = process.env): DiscordConfig {
     ownerUserId: clean(env.DISCORD_OWNER_USER_ID),
     reportChannel,
     alertChannel: clean(env.DISCORD_CHANNEL_ALERT) ?? reportChannel,
+    approvalChannel: clean(env.DISCORD_CHANNEL_APPROVAL) ?? reportChannel,
   };
 }
 

@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { addDays } from "../dates";
-import { latestDataDate } from "./metrics";
+import { latestDataDate, windowStats } from "./metrics";
 import { expectedCtr } from "./stats";
 
 // 変更案を作る記事(候補)を探して、見込みの大きい順に並べる。
@@ -93,23 +93,11 @@ export async function findCandidates(options: { limit: number; now?: Date }): Pr
   const picked = scored.filter((s) => !excluded.has(s.articleId) && articleById.has(s.articleId)).slice(0, options.limit);
   if (picked.length === 0) return [];
 
-  const queryRows = await prisma.$queryRaw<{ articleId: string; query: string; impressions: bigint; clicks: bigint; positionSum: number }[]>`
-    SELECT "articleId", "query", SUM("impressions") AS impressions, SUM("clicks") AS clicks, SUM("position" * "impressions")::float8 AS "positionSum"
-    FROM "OpsQueryDaily"
-    WHERE "articleId" = ANY(${picked.map((p) => p.articleId)}) AND "date" >= ${start} AND "date" <= ${end}
-    GROUP BY "articleId", "query" HAVING SUM("impressions") > 0`;
-  const queriesByArticle = new Map<string, CandidateQuery[]>();
-  for (const q of queryRows) {
-    const impressions = Number(q.impressions);
-    const clicks = Number(q.clicks);
-    const list = queriesByArticle.get(q.articleId) ?? [];
-    list.push({ query: q.query, impressions, clicks, ctr: impressions > 0 ? clicks / impressions : 0, position: q.positionSum / impressions });
-    queriesByArticle.set(q.articleId, list);
-  }
+  const queriesByArticle = await loadQueries(picked.map((p) => p.articleId), start, end);
 
   return picked.map((p) => {
     const a = articleById.get(p.articleId)!;
-    const queries = (queriesByArticle.get(p.articleId) ?? []).sort((x, y) => y.impressions - x.impressions).slice(0, 8);
+    const queries = queriesByArticle.get(p.articleId) ?? [];
     return {
       articleId: p.articleId,
       title: a.title,
@@ -126,4 +114,55 @@ export async function findCandidates(options: { limit: number; now?: Date }): Pr
       queries,
     };
   });
+}
+
+/** 記事ごとの、期間内の検索クエリ(表示回数の多い順に最大8件)。 */
+async function loadQueries(articleIds: string[], start: string, end: string): Promise<Map<string, CandidateQuery[]>> {
+  const queryRows = await prisma.$queryRaw<{ articleId: string; query: string; impressions: bigint; clicks: bigint; positionSum: number }[]>`
+    SELECT "articleId", "query", SUM("impressions") AS impressions, SUM("clicks") AS clicks, SUM("position" * "impressions")::float8 AS "positionSum"
+    FROM "OpsQueryDaily"
+    WHERE "articleId" = ANY(${articleIds}) AND "date" >= ${start} AND "date" <= ${end}
+    GROUP BY "articleId", "query" HAVING SUM("impressions") > 0`;
+  const queriesByArticle = new Map<string, CandidateQuery[]>();
+  for (const q of queryRows) {
+    const impressions = Number(q.impressions);
+    const clicks = Number(q.clicks);
+    const list = queriesByArticle.get(q.articleId) ?? [];
+    list.push({ query: q.query, impressions, clicks, ctr: impressions > 0 ? clicks / impressions : 0, position: q.positionSum / impressions });
+    queriesByArticle.set(q.articleId, list);
+  }
+  for (const [id, list] of queriesByArticle) queriesByArticle.set(id, list.sort((x, y) => y.impressions - x.impressions).slice(0, 8));
+  return queriesByArticle;
+}
+
+/**
+ * 1つの記事の、直近28日の実績から候補の形を作る(チャットなどから、記事を指定して案を作るとき用)。
+ * 候補の条件(表示回数・CTRなど)は見ない。実績が無ければ、表示・クリックは0、クエリは空。
+ */
+export async function candidateForArticle(articleId: string): Promise<Candidate | null> {
+  const article = await prisma.article.findUnique({ where: { id: articleId }, select: { id: true, title: true, slug: true, metaTitle: true, metaDescription: true, excerpt: true } });
+  if (!article) return null;
+  const end = await latestDataDate();
+  const start = end ? addDays(end, -(WINDOW_DAYS - 1)) : null;
+  const stats = end && start ? await windowStats(articleId, start, end) : null;
+  const position = stats?.position ?? 0;
+  const queries = end && start ? ((await loadQueries([articleId], start, end)).get(articleId) ?? []) : [];
+  const impressions = stats?.impressions ?? 0;
+  const clicks = stats?.clicks ?? 0;
+  const expected = position > 0 ? expectedCtr(position) : 0;
+  return {
+    articleId,
+    title: article.title,
+    slug: article.slug,
+    metaTitle: article.metaTitle,
+    metaDescription: article.metaDescription,
+    excerpt: article.excerpt,
+    impressions,
+    clicks,
+    ctr: impressions > 0 ? clicks / impressions : 0,
+    position: Math.round(position * 10) / 10,
+    expectedCtr: expected,
+    opportunity: Math.max(0, Math.round(impressions * (expected - (impressions > 0 ? clicks / impressions : 0)) * RECOVERABLE_SHARE * 10) / 10),
+    queries,
+  };
 }

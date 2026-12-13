@@ -110,6 +110,16 @@ export default async function AdminOpsPage() {
           Search ConsoleとGA4の数字を、毎日(日本時間の午前8時)自動で取り込みます。直近{WINDOW_DAYS}日を、その前の{WINDOW_DAYS}日と比べています。
           Search Consoleは2〜3日遅れで確定するため、最新の数日は後から少し変わります。
         </p>
+        <p className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+          <Link href="/admin/ops/chat/" className="font-semibold text-accent-dark hover:underline">
+            💬 運用アシスタントに質問する
+          </Link>
+          {optimize.week.pending > 0 && (
+            <a href="#optimize" className="rounded-full bg-amber-100 px-3 py-0.5 font-semibold text-amber-800">
+              承認待ちの案 {optimize.week.pending}件
+            </a>
+          )}
+        </p>
       </div>
 
       {/* 連携の状態と取り込み */}
@@ -386,7 +396,7 @@ export default async function AdminOpsPage() {
       </section>
 
       {/* タイトル・メタの最適化 */}
-      <section className={`mt-6 ${CARD_CLASS}`}>
+      <section id="optimize" className={`mt-6 ${CARD_CLASS}`}>
         <h2 className="font-display text-sm font-bold">タイトル・メタディスクリプションの最適化</h2>
         <p className="mt-1 text-[11px] text-foreground-muted">
           検索結果に出ているのに、順位のわりにクリックされていない記事を選び、AIが案を作ります。取り込みのたびに、直近7日の上限の範囲で作ります。

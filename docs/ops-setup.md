@@ -56,6 +56,13 @@
 
 取り込みのあとに、検索結果でクリックされにくい記事のタイトル・メタディスクリプションの案をAIが作り、28日後に評価して、悪化していれば元に戻します。**初期値はシャドーモード(案を記録するだけで、記事は変えません)**です。仕組み・モード・評価の基準は [docs/ops-optimize.md](ops-optimize.md) を参照してください。
 
+## 運用アシスタントと承認(段階5)
+
+- 管理画面の「運用」ページの「💬 運用アシスタントに質問する」(`/admin/ops/chat/`)で、集めた数字について日本語で質問できます。AIは集計済みの数字だけを根拠に答えます。
+- 答えに「この記事のタイトルを見直す」などの提案が付くことがあります。提案はカードで表示され、**「実行する」を押して確認するまで何も変わりません**(実行時にサーバー側でも再検証します)。実行できるのは、案の作成・案の承認/却下/取り消し・モード変更・週の上限変更・一時停止/再開です。
+- Discordでは `/ask`(質問のみ)・`/mode`・承認ボタンが使えます([docs/discord-setup.md](discord-setup.md))。
+- 使うモデルは `OPS_ASSISTANT_MODEL`(なければ最適化と同じ `OPS_OPTIMIZE_MODEL`、さらになければ既定)で変えられます。
+
 ## 動作確認(開発者向け)
 
 Googleの代わりに偽の応答を使い、DBへの保存・再取り込み・片方だけ失敗したときの扱い・ページ送り・1日1回の起動制御を確かめるスクリプトがあります。**使い捨てのローカルDBでだけ**実行してください(localhost以外のDBなら実行を拒否します)。
@@ -67,5 +74,6 @@ DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-collect.
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-discord.ts   # Discord連携(署名・コマンド・通知の重複防止など)
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-social.ts    # Instagramのインサイト・/api/sns-metrics・SNS集計
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-optimize.ts   # タイトル・メタの最適化(候補・案・評価・自動の取り消し)
+DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-assistant.ts   # 運用アシスタント(質問・提案の検証・実行・承認ボタン)
 node scripts/verify-gas-site-sync.mjs                                                 # GASのサイト連携(DB不要)
 ```

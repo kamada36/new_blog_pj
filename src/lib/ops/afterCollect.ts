@@ -3,6 +3,7 @@ import { addDays, jstTodayKey } from "./dates";
 import { readDiscordConfig } from "./discord/config";
 import { sendAlertOnce, sendWeeklyReportIfDue } from "./discord/notify";
 import type { CollectResult } from "./collect";
+import { sendApprovalRequests } from "./discord/approval";
 import { clip } from "./discord/messages";
 
 // 取り込みが終わったあとの通知。Discordが未設定なら、何もしない(DBも触らない)。
@@ -44,6 +45,8 @@ export async function notifyAfterCollect(runId: string, now: Date = new Date()):
     const parts = [item.changesTitle ? `タイトル: 「${clip(item.beforeTitle, 30)}」→「${clip(item.afterTitle, 30)}」` : null, item.changesDescription ? "メタディスクリプションも変更" : null].filter(Boolean);
     await sendAlertOnce(`opt-applied:${item.id}`, "タイトル・メタを自動で変更しました", `「${clip(item.title, 40)}」\n${parts.join("\n")}\n28日後に、変更前と比べて評価します(悪化していれば自動で元に戻します)。`, config);
   }
+  // 承認制で作った案は、承認・却下のボタンつきで、承認のチャンネルへ送る(案ごとに1回まで)
+  await sendApprovalRequests((optimize?.created ?? []).filter((c) => c.status === "pending").map((c) => c.id), config);
   for (const item of optimize?.evaluated ?? []) {
     if (!item.reverted) continue;
     await sendAlertOnce(`opt-reverted:${item.id}`, "タイトル・メタの変更を元に戻しました", `「${clip(item.title, 40)}」\n${item.reason}`, config);

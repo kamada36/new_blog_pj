@@ -134,11 +134,11 @@ async function main() {
   assert.equal((ok.body as { type: number }).type, 5, "許可した人のコマンドは、まず「処理中」を返す");
   assert.deepEqual(ok.work, { appId: APP_ID, token: "tok", command: "status" });
   assert.equal(ask(command("status", "999")).work, undefined, "他の人のコマンドは実行しない");
-  assert.match(JSON.stringify(ask(command("status", "999")).body), /使えません/);
+  assert.match(JSON.stringify(ask(command("status", "999")).body), /できません/);
   assert.equal(ask(command("status", OWNER, "888")).work, undefined, "他のサーバーのコマンドは実行しない");
   assert.equal(ask(command("unknown")).work, undefined, "未対応のコマンドは実行しない");
   assert.equal(ask({ type: 3, token: "t", member: { user: { id: OWNER } } }).work, undefined, "ボタンなどは、この段階では未対応");
-  assert.deepEqual(COMMAND_DEFINITIONS.map((c) => c.name), ["status", "report", "pause", "resume", "help"]);
+  assert.deepEqual(COMMAND_DEFINITIONS.map((c) => c.name), ["status", "report", "pause", "resume", "ask", "mode", "help"]);
   assert.ok(COMMAND_DEFINITIONS.every((c) => /^[a-z0-9_-]{1,32}$/.test(c.name) && c.description.length <= 100));
 
   // ── 設定の確認 ──
@@ -263,7 +263,7 @@ async function main() {
   await registerCommands(config, [...COMMAND_DEFINITIONS]);
   assert.equal(calls.at(-1)!.method, "PUT");
   assert.equal(calls.at(-1)!.url, `https://discord.com/api/v10/applications/${APP_ID}/guilds/${GUILD}/commands`);
-  assert.equal((calls.at(-1)!.body as unknown[]).length, 5);
+  assert.equal((calls.at(-1)!.body as unknown[]).length, 7);
 
   // ── 取り込み後の通知(取り込みの流れの中で) ──
   process.env.GSC_SERVICE_ACCOUNT_JSON = JSON.stringify({ client_email: "t@example.iam.gserviceaccount.com", private_key: googleKeys.privateKey });

@@ -1,12 +1,11 @@
-import type { Prisma } from "@/generated/prisma/client";
-import { AiConfigError, describeAiError, generateShortText } from "@/lib/ai/provider";
-import { DEFAULT_REWRITE_MODEL } from "@/lib/ai/models";
+import { AiConfigError, describeAiError } from "@/lib/ai/provider";
 import { prisma } from "@/lib/prisma";
 import { addDays, jstTodayKey } from "../dates";
 import { applyProposal } from "./apply";
 import { findCandidates, type Candidate } from "./candidates";
 import { evaluateDueProposals, type EvaluationBrief } from "./evaluate";
-import { generateProposal, type GenerateText } from "./generate";
+import type { GenerateText } from "./generate";
+import { createProposalFor, defaultGenerate } from "./propose";
 import { latestDataDate } from "./metrics";
 import { loadOptimizeSettings, type OptimizeMode } from "./settings";
 
@@ -52,11 +51,6 @@ export interface OptimizeOptions {
   generate?: GenerateText;
   /** 長い処理の途中で、実行が生きていることを記録する */
   heartbeat?: () => Promise<unknown>;
-}
-
-function defaultGenerate(): { generate: GenerateText; modelId: string } {
-  const modelId = process.env.OPS_OPTIMIZE_MODEL?.trim() || DEFAULT_REWRITE_MODEL;
-  return { modelId, generate: (system, prompt) => generateShortText(modelId, system, prompt) };
 }
 
 function brief(candidate: Candidate, row: { id: string; status: string; changesTitle: boolean; changesDescription: boolean; afterMetaTitle: string }): ProposalBrief {
@@ -113,37 +107,10 @@ export async function runOptimizeStep(options: OptimizeOptions = {}): Promise<Op
     try {
       const article = await prisma.article.findUnique({ where: { id: candidate.articleId }, select: { contentMarkdown: true } });
       if (!article) continue;
-      const { decision, suggestions } = await generateProposal(candidate, article.contentMarkdown, generate);
-      const changesTitle = decision.title?.applied === true;
-      const changesDescription = decision.description?.applied === true;
-      const changed = changesTitle || changesDescription;
-      const status = !changed ? "nochange" : settings.mode === "shadow" ? "shadow" : "pending";
-
-      const row = await prisma.opsProposal.create({
-        data: {
-          articleId: candidate.articleId,
-          status,
-          beforeMetaTitle: candidate.metaTitle,
-          beforeMetaDescription: candidate.metaDescription,
-          afterMetaTitle: decision.title?.after ?? candidate.metaTitle,
-          afterMetaDescription: decision.description?.after ?? candidate.metaDescription,
-          changesTitle,
-          changesDescription,
-          model: modelId,
-          reason: {
-            opportunity: candidate.opportunity,
-            impressions: candidate.impressions,
-            clicks: candidate.clicks,
-            ctr: candidate.ctr,
-            expectedCtr: candidate.expectedCtr,
-            position: candidate.position,
-            queries: candidate.queries.slice(0, 5),
-            title: decision.title ? { reason: decision.title.reason, candidates: decision.title.candidates.slice(0, 5) } : null,
-            description: decision.description ? { reason: decision.description.reason, candidates: decision.description.candidates.slice(0, 5) } : null,
-            suggestions,
-          } as unknown as Prisma.InputJsonValue,
-        },
-      });
+      const created = await createProposalFor(candidate, article.contentMarkdown, { mode: settings.mode, generate, modelId });
+      const changed = created.status !== "nochange";
+      const status = created.status;
+      const row = created;
       if (changed) made++;
 
       let finalStatus = status;
