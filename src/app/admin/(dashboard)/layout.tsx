@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { href: "/admin", label: "ダッシュボード" },
   { href: "/admin/articles", label: "記事" },
   { href: "/admin/analytics", label: "閲覧数分析" },
+  { href: "/admin/ops", label: "運用" },
   { href: "/admin/affiliates", label: "アフィリエイト" },
   { href: "/admin/sns", label: "SNS投稿" },
   { href: "/admin/instagram", label: "Instagram投稿" },

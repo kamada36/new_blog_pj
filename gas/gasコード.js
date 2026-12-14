@@ -51,6 +51,11 @@ function onOpen() {
     .addItem('CSVインポート', 'showImportDialog')
     .addItem('テンプレート作成', 'showTemplateDialog')
     .addSeparator()
+    .addItem('サイトから投稿予定を取り込む', 'syncQueueFromSiteMenu')
+    .addItem('投稿の反応をサイトへ送る', 'pushMetricsToSiteMenu')
+    .addItem('サイト連携の設定', 'showSiteSyncSettings')
+    .addItem('サイト連携の自動実行を設定', 'setupSiteSyncTrigger')
+    .addSeparator()
     .addItem('API設定', 'showApiSettingsDialog')
     .addItem('APIテスト', 'showApiTestDialog')
     .addToUi();
@@ -1321,10 +1326,23 @@ function showImportDialog() {
 }
 
 /**
- * CSVデータをインポート
+ * CSVデータをインポート(ダイアログ用)。失敗したら、画面にエラーを出して false を返す。
  */
 function importCSVData(csvData) {
   try {
+    return importCsvCore_(csvData);
+  } catch (error) {
+    console.error('CSVインポートエラー:', error.toString());
+    SpreadsheetApp.getUi().alert('インポートできませんでした。エラー詳細: ' + error.message);
+    return false;
+  }
+}
+
+/**
+ * CSVデータをインポートする本体。画面は出さず、失敗は例外で返す(時間で動くトリガーからも使えるように)。
+ */
+function importCsvCore_(csvData) {
+  {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const settingsSheet = ss.getSheetByName(SHEET_NAME_SETTINGS);
     const defaultPostToX = settingsSheet.getRange("B18").getValue();
@@ -1506,11 +1524,6 @@ function importCSVData(csvData) {
     const message = lines.join('\n');
     logAction(message.replace(/\n/g, ' '));
     return { imported: newData.length, message: message };
-
-  } catch (error) {
-    console.error('CSVインポートエラー:', error.toString());
-    SpreadsheetApp.getUi().alert('インポートできませんでした。エラー詳細: ' + error.message);
-    return false;
   }
 }
 
@@ -2847,4 +2860,339 @@ function refreshAccessToken() {
     sheet.getRange("H11:I11").clearContent();
     Logger.log("ネットワーク通信エラー: " + e.toString());
   }
+}
+
+// ==========================================================================================
+// サイト連携(サイトから投稿予定を取り込む / 投稿の反応をサイトへ送る)
+// ==========================================================================================
+// ブログのサイト(管理画面の「SNS投稿」)で承認した投稿予定を、CSVを貼り付けずに、このシートへ自動で取り込む。
+// また、X・Threadsに投稿した結果(閲覧・いいね・返信・リポスト)を、サイトへ送る(サイトの「運用」ページと週次レポートに載る)。
+//
+// 設定: メニュー「投稿システム」→「サイト連携の設定」で、サイトのURLと合言葉(トークン)を入れる。
+//   - サイトのURLは、Cloudflareを通さない https://new-resicafe.netlify.app を勧める(Google側からの通信が防御で止まらないように)。
+//   - 合言葉は、サイト側(Netlifyの環境変数 SNS_QUEUE_TOKEN)と同じ値。このスクリプトの「スクリプト プロパティ」に保存され、シートには書かれない。
+// 自動実行: メニュー「サイト連携の自動実行を設定」で、毎日1回(朝)の取り込みと送信を始める。
+
+const SITE_PROP_BASE_URL = 'SITE_BASE_URL';
+const SITE_PROP_TOKEN = 'SITE_QUEUE_TOKEN';
+/** サイトから、何日先までの投稿予定を取り込むか */
+const SITE_PULL_DAYS = 14;
+/** 反応をサイトへ送る対象: 投稿日がこの日数以内の投稿(古い投稿の数字は、ほぼ動かないため) */
+const SITE_METRICS_DAYS = 30;
+const SITE_METRICS_BATCH = 100;
+const SITE_FETCH_PARALLEL = 20;
+
+function getSiteSyncConfig_() {
+  const props = PropertiesService.getScriptProperties();
+  const baseUrl = String(props.getProperty(SITE_PROP_BASE_URL) || '').trim().replace(/\/+$/, '');
+  const token = String(props.getProperty(SITE_PROP_TOKEN) || '').trim();
+  return { baseUrl: baseUrl, token: token, ok: !!(baseUrl && token) };
+}
+
+/** サイト連携の設定(URLと合言葉)を入力する。 */
+function showSiteSyncSettings() {
+  const ui = SpreadsheetApp.getUi();
+  const props = PropertiesService.getScriptProperties();
+  const current = getSiteSyncConfig_();
+
+  const urlResponse = ui.prompt(
+    'サイト連携の設定(1/2)',
+    'サイトのURLを入力してください(例: https://new-resicafe.netlify.app)。\n現在: ' + (current.baseUrl || '未設定'),
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (urlResponse.getSelectedButton() !== ui.Button.OK) return;
+  const baseUrl = String(urlResponse.getResponseText() || '').trim().replace(/\/+$/, '');
+  if (!/^https:\/\/[^\s/]+$/.test(baseUrl)) {
+    ui.alert('サイトのURLは、https:// から始まるアドレスだけ(末尾の / や、パスは付けない)で入力してください。');
+    return;
+  }
+
+  const tokenResponse = ui.prompt(
+    'サイト連携の設定(2/2)',
+    '合言葉(サイト側の環境変数 SNS_QUEUE_TOKEN と同じ値)を入力してください。\n空のまま OK を押すと、いまの値のままにします。' + (current.token ? '(登録済み)' : '(未登録)'),
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (tokenResponse.getSelectedButton() !== ui.Button.OK) return;
+  const token = String(tokenResponse.getResponseText() || '').trim();
+
+  props.setProperty(SITE_PROP_BASE_URL, baseUrl);
+  if (token) props.setProperty(SITE_PROP_TOKEN, token);
+  logAction('サイト連携の設定を更新しました(' + baseUrl + ')');
+  ui.alert('保存しました。「サイトから投稿予定を取り込む」で、動作を確認できます。');
+}
+
+// ----- サイトから投稿予定を取り込む -----
+
+function csvField_(value) {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+/**
+ * サイトの投稿予定(JSON)を、CSVインポートと同じ形式のCSVに直す。
+ * 列: 投稿日, 投稿時間枠, 投稿内容, to_X, to_Thr, 予定投稿時間, ツリー, サイトID(メインは「ID」、返信は「ID_r」)
+ */
+function buildCsvFromQueueJson_(posts) {
+  const lines = [];
+  posts.forEach(function (post) {
+    const lineBreaks = function (text) { return String(text || '').replace(/\r\n?|\n/g, '\\n'); };
+    lines.push([post.date, post.slot, lineBreaks(post.main), 1, 1, post.time || '', 0, post.id]);
+    lines.push([post.date, post.slot, lineBreaks(post.reply), 1, 1, post.replyTime || '', 1, post.id + '_r']);
+  });
+  return lines.map(function (line) { return line.map(csvField_).join(','); }).join('\r\n') + '\r\n';
+}
+
+function addDaysKey_(days) {
+  const date = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  return Utilities.formatDate(date, 'Asia/Tokyo', 'yyyy-MM-dd');
+}
+
+/** サイトから投稿予定を取り込む。画面は出さず、結果を返す(失敗は例外)。 */
+function syncQueueFromSite_() {
+  const config = getSiteSyncConfig_();
+  if (!config.ok) throw new Error('サイト連携が未設定です(メニュー「サイト連携の設定」)。');
+
+  const url = config.baseUrl + '/api/sns-queue/?format=json&to=' + addDaysKey_(SITE_PULL_DAYS);
+  const response = UrlFetchApp.fetch(url, { method: 'get', headers: { Authorization: 'Bearer ' + config.token }, muteHttpExceptions: true });
+  const code = response.getResponseCode();
+  if (code === 404) throw new Error('サイトが404を返しました。合言葉が違うか、サイト側に SNS_QUEUE_TOKEN が設定されていません。');
+  if (code !== 200) throw new Error('サイトからの取り込みに失敗しました(HTTP ' + code + ')。');
+
+  const body = JSON.parse(response.getContentText());
+  const posts = Array.isArray(body.posts) ? body.posts : [];
+  if (posts.length === 0) return { imported: 0, message: 'サイトに、取り込む投稿予定はありませんでした(承認済み・日付が割り当て済みの投稿が無い)。' };
+
+  const result = importCsvCore_(buildCsvFromQueueJson_(posts));
+  // 時刻が入っていない行があれば、ここでランダムに決める(サイトから来た行は、時刻が入っている)
+  if (result.imported > 0) setScheduledTimes(false);
+  return result;
+}
+
+/** メニュー用: 取り込みの結果を画面に表示する。 */
+function syncQueueFromSiteMenu() {
+  const ui = SpreadsheetApp.getUi();
+  try {
+    ui.alert(syncQueueFromSite_().message);
+  } catch (error) {
+    ui.alert('サイトからの取り込みに失敗しました。\n' + error.message);
+  }
+}
+
+// ----- 投稿の反応をサイトへ送る -----
+
+/** シートの日付セル(Date または文字列)を yyyy-MM-dd にする。 */
+function formatSheetDate_(value) {
+  if (value instanceof Date && !isNaN(value.getTime())) return Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  if (typeof value === 'string') return value.trim().replace(/\\\//g, '-').replace(/\//g, '-').slice(0, 10);
+  return '';
+}
+
+function formatSheetTime_(value) {
+  if (value instanceof Date && !isNaN(value.getTime())) return Utilities.formatDate(value, Session.getScriptTimeZone(), 'HH:mm');
+  if (typeof value === 'string' && /^\d{1,2}:\d{2}/.test(value.trim())) return ('0' + value.trim()).slice(-8).slice(0, 5).replace(/^0?(\d):/, '0$1:');
+  return '';
+}
+
+/**
+ * 反応を送る対象を、投稿管理シートの内容から拾う。
+ * サイトIDがあり(サイトから取り込んだ行)、X_Post_ID(R列)またはThreads_Post_ID(S列)があり、投稿日が cutoffKey 以降の行。
+ * 戻り値: [{ siteId, platform: 'x' | 'threads', externalId, postedAt }](postedAt は日本時間のISO形式)
+ */
+function collectMetricTargets_(values, cutoffKey) {
+  const targets = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const siteId = String(row[SITE_ID_COLUMN - 1] || '').trim();
+    if (!siteId) continue;
+    const date = formatSheetDate_(row[2]);
+    if (!date || date < cutoffKey) continue;
+    const time = formatSheetTime_(row[4]) || '12:00';
+    const postedAt = date + 'T' + time + ':00+09:00';
+    const xId = String(row[17] || '').trim();
+    const threadsId = String(row[18] || '').trim();
+    if (xId) targets.push({ siteId: siteId, platform: 'x', externalId: xId, postedAt: postedAt });
+    if (threadsId) targets.push({ siteId: siteId, platform: 'threads', externalId: threadsId, postedAt: postedAt });
+  }
+  return targets;
+}
+
+/** Threadsのインサイト応答を、サイトへ送る形にする。 */
+function parseThreadsInsights_(json) {
+  const metrics = {};
+  const data = json && Array.isArray(json.data) ? json.data : [];
+  data.forEach(function (entry) {
+    const value = entry.total_value && typeof entry.total_value.value === 'number'
+      ? entry.total_value.value
+      : (entry.values && entry.values[0] && typeof entry.values[0].value === 'number' ? entry.values[0].value : null);
+    if (value === null) return;
+    if (['views', 'likes', 'replies', 'reposts', 'quotes', 'shares'].indexOf(entry.name) !== -1) metrics[entry.name] = value;
+  });
+  return metrics;
+}
+
+/** Xの public_metrics を、サイトへ送る形にする。 */
+function parseXPublicMetrics_(publicMetrics) {
+  const m = publicMetrics || {};
+  const metrics = {};
+  if (typeof m.impression_count === 'number') metrics.views = m.impression_count;
+  if (typeof m.like_count === 'number') metrics.likes = m.like_count;
+  if (typeof m.reply_count === 'number') metrics.replies = m.reply_count;
+  if (typeof m.retweet_count === 'number') metrics.reposts = m.retweet_count;
+  if (typeof m.quote_count === 'number') metrics.quotes = m.quote_count;
+  if (typeof m.bookmark_count === 'number') metrics.saves = m.bookmark_count;
+  return metrics;
+}
+
+function chunk_(items, size) {
+  const result = [];
+  for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size));
+  return result;
+}
+
+/** Threadsの投稿の反応を取る(自分の投稿のインサイト)。取れなかった投稿は含めない。 */
+function fetchThreadsMetricsFor_(targets, threadsSettings, notes) {
+  const results = [];
+  if (targets.length === 0) return results;
+  if (!threadsSettings.accessToken) { notes.push('Threadsのアクセストークンが未設定のため、Threadsの反応は送りません。'); return results; }
+  let failures = 0;
+  chunk_(targets, SITE_FETCH_PARALLEL).forEach(function (group) {
+    const requests = group.map(function (t) {
+      return {
+        url: 'https://graph.threads.net/v1.0/' + encodeURIComponent(t.externalId) + '/insights?metric=views,likes,replies,reposts,quotes,shares',
+        method: 'get',
+        headers: { Authorization: 'Bearer ' + threadsSettings.accessToken },
+        muteHttpExceptions: true
+      };
+    });
+    const responses = UrlFetchApp.fetchAll(requests);
+    responses.forEach(function (response, index) {
+      if (response.getResponseCode() !== 200) { failures++; return; }
+      let json = null;
+      try { json = JSON.parse(response.getContentText()); } catch (e) { failures++; return; }
+      const metrics = parseThreadsInsights_(json);
+      if (Object.keys(metrics).length === 0) { failures++; return; }
+      results.push({ siteId: group[index].siteId, platform: 'threads', externalId: group[index].externalId, postedAt: group[index].postedAt, metrics: metrics });
+    });
+  });
+  if (failures > 0) notes.push('Threadsの反応を取得できなかった投稿が ' + failures + ' 件ありました(インサイトの権限が無い、または投稿が古い可能性)。');
+  return results;
+}
+
+/**
+ * Xの投稿の反応を取る。X APIの読み取りは、契約によっては使えない(402/403)。そのときは、Xの反応は送らず、理由を記録する。
+ */
+function fetchXMetricsFor_(targets, xSettings, notes) {
+  const results = [];
+  if (targets.length === 0) return results;
+  if (!xSettings.apiKey || !xSettings.apiSecret || !xSettings.accessToken || !xSettings.accessTokenSecret) { notes.push('X APIの設定が未入力のため、Xの反応は送りません。'); return results; }
+  const endpoint = 'https://api.twitter.com/2/tweets';
+  let stopped = false;
+  chunk_(targets, SITE_METRICS_BATCH).forEach(function (group) {
+    if (stopped) return;
+    const params = { ids: group.map(function (t) { return t.externalId; }).join(','), 'tweet.fields': 'public_metrics' };
+    const header = generateOAuthHeader(endpoint, 'GET', xSettings.apiKey, xSettings.apiSecret, xSettings.accessToken, xSettings.accessTokenSecret, params);
+    const query = Object.keys(params).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&');
+    const response = UrlFetchApp.fetch(endpoint + '?' + query, { method: 'get', headers: { Authorization: header }, muteHttpExceptions: true });
+    const code = response.getResponseCode();
+    if (code !== 200) {
+      stopped = true;
+      notes.push('Xの反応を取得できませんでした(HTTP ' + code + ')。X APIの契約(読み取り)が必要な可能性があります。');
+      return;
+    }
+    let json = null;
+    try { json = JSON.parse(response.getContentText()); } catch (e) { notes.push('Xの応答を読み取れませんでした。'); stopped = true; return; }
+    const byId = {};
+    (json.data || []).forEach(function (tweet) { byId[tweet.id] = tweet; });
+    group.forEach(function (t) {
+      const tweet = byId[t.externalId];
+      if (!tweet) return;
+      const metrics = parseXPublicMetrics_(tweet.public_metrics);
+      if (Object.keys(metrics).length > 0) results.push({ siteId: t.siteId, platform: 'x', externalId: t.externalId, postedAt: t.postedAt, metrics: metrics });
+    });
+  });
+  return results;
+}
+
+/** 投稿の反応を集めて、サイトへ送る。画面は出さず、結果の文章を返す(失敗は例外)。 */
+function pushMetricsToSite_() {
+  const config = getSiteSyncConfig_();
+  if (!config.ok) throw new Error('サイト連携が未設定です(メニュー「サイト連携の設定」)。');
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const postsSheet = ss.getSheetByName(SHEET_NAME_POSTS);
+  const settingsSheet = ss.getSheetByName(SHEET_NAME_SETTINGS);
+  if (!postsSheet || !settingsSheet) throw new Error('「' + SHEET_NAME_POSTS + '」または「' + SHEET_NAME_SETTINGS + '」のシートが見つかりません。');
+
+  const targets = collectMetricTargets_(postsSheet.getDataRange().getValues(), addDaysKey_(-SITE_METRICS_DAYS));
+  if (targets.length === 0) return '送る対象の投稿(サイトから取り込んだ、投稿済みの投稿)はありませんでした。';
+
+  const notes = [];
+  const posts = fetchThreadsMetricsFor_(targets.filter(function (t) { return t.platform === 'threads'; }), getThreadsApiSettings(settingsSheet), notes)
+    .concat(fetchXMetricsFor_(targets.filter(function (t) { return t.platform === 'x'; }), getXApiSettings(settingsSheet), notes));
+  if (posts.length === 0) return ['送れる反応のデータがありませんでした。'].concat(notes).join('\n');
+
+  let accepted = 0;
+  let unknown = 0;
+  chunk_(posts, 200).forEach(function (batch) {
+    const response = UrlFetchApp.fetch(config.baseUrl + '/api/sns-metrics/', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + config.token },
+      payload: JSON.stringify({ posts: batch }),
+      muteHttpExceptions: true
+    });
+    const code = response.getResponseCode();
+    if (code === 404) throw new Error('サイトが404を返しました。合言葉が違うか、サイト側に SNS_QUEUE_TOKEN が設定されていません。');
+    if (code !== 200) throw new Error('サイトへの送信に失敗しました(HTTP ' + code + ')。');
+    const result = JSON.parse(response.getContentText());
+    accepted += result.accepted || 0;
+    unknown += result.unknown || 0;
+  });
+  return ['サイトへ ' + accepted + ' 件の反応を送りました' + (unknown > 0 ? '(サイトに対応する投稿が無い ' + unknown + ' 件は除く)' : '') + '。'].concat(notes).join('\n');
+}
+
+/** メニュー用: 反応を送った結果を画面に表示する。 */
+function pushMetricsToSiteMenu() {
+  const ui = SpreadsheetApp.getUi();
+  try {
+    ui.alert(pushMetricsToSite_());
+  } catch (error) {
+    ui.alert('サイトへの送信に失敗しました。\n' + error.message);
+  }
+}
+
+// ----- 毎日の自動実行 -----
+
+/** 毎日のトリガーから呼ばれる。取り込みと送信は、片方が失敗しても、もう片方を行う。結果はログシートに残す。 */
+function siteSyncDaily() {
+  if (!getSiteSyncConfig_().ok) return;
+  try {
+    logAction('サイト連携(取り込み): ' + syncQueueFromSite_().message.replace(/\n/g, ' '));
+  } catch (error) {
+    logAction('サイト連携(取り込み)に失敗: ' + error.message);
+  }
+  try {
+    logAction('サイト連携(反応の送信): ' + pushMetricsToSite_().replace(/\n/g, ' '));
+  } catch (error) {
+    logAction('サイト連携(反応の送信)に失敗: ' + error.message);
+  }
+}
+
+/** サイト連携の毎日の実行(朝8時台)を設定する。他のトリガーには触れない。 */
+function installSiteSyncTrigger_() {
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === 'siteSyncDaily') ScriptApp.deleteTrigger(trigger);
+  });
+  ScriptApp.newTrigger('siteSyncDaily').timeBased().everyDays(1).atHour(8).create();
+}
+
+function setupSiteSyncTrigger() {
+  const ui = SpreadsheetApp.getUi();
+  if (!getSiteSyncConfig_().ok) {
+    ui.alert('先に「サイト連携の設定」で、サイトのURLと合言葉を入力してください。');
+    return;
+  }
+  installSiteSyncTrigger_();
+  logAction('サイト連携の自動実行(毎日8時台)を設定しました');
+  ui.alert('設定しました。毎日8時台に、サイトからの投稿予定の取り込みと、反応の送信を行います。');
 }

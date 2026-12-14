@@ -126,6 +126,9 @@ model Article {
   // X・Threadsへの紹介投稿(SNS投稿キュー)
   snsPosts SnsPost[]
 
+  // 運用の自動化が作った、タイトル・メタディスクリプションの変更案と、その評価
+  opsProposals OpsProposal[]
+
   // Instagramへの紹介投稿(スライド画像のカルーセル)
   instagramPosts InstagramPost[]
 
@@ -484,4 +487,204 @@ model InstagramSetting {
   footerText       String?
   /// キャプションの末尾に付ける、記事への案内文({title} が記事のタイトルになる)
   captionGuide     String?
+}
+
+// ─── 運用の自動化(Search Console・GA4の日次スナップショット) ────────────────────────────────
+// 日付(date)は "YYYY-MM-DD" の文字列。Search Consoleの日付は米国太平洋時間、GA4の日付はプロパティのタイムゾーンで、
+// どちらもAPIが返した日付のまま保存する(日本時間への換算はしない)。
+// path は URL のパス部分を、デコードして末尾に「/」を付けた形(例: "/ai-era-transfer/"、トップは "/")。
+// 同じ (date, path) の行へ、Search Console由来の列とGA4由来の列を別々に書き込む(どちらかが未設定でも動く)。
+
+// 日付×ページごとの数字。記事のページなら articleId が入る。
+model OpsMetricDaily {
+  date      String
+  path      String
+  articleId String?
+
+  gscImpressions  Int   @default(0)
+  gscClicks       Int   @default(0)
+  /// 順位×表示回数の合計。期間の平均順位は gscPositionSum / gscImpressions で求める(日ごとの平均順位の単純平均は偏る)
+  gscPositionSum  Float @default(0)
+
+  ga4Views      Int @default(0)
+  ga4Users      Int @default(0)
+  ga4Sessions   Int @default(0)
+  /// ユーザーがページに関与した時間(秒)の合計
+  ga4EngagedSec Int @default(0)
+
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([date, path])
+  @@index([articleId, date])
+  @@index([date])
+}
+
+// 日付×ページ×検索クエリごとの、Search Consoleの実績。
+model OpsQueryDaily {
+  date        String
+  path        String
+  query       String
+  articleId   String?
+  impressions Int      @default(0)
+  clicks      Int      @default(0)
+  /// その日の平均順位
+  position    Float    @default(0)
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@id([date, path, query])
+  @@index([articleId, date])
+  @@index([date])
+}
+
+// 日付×ページ×流入元ごとの、GA4のセッション数(検索・X・Instagram・Threadsなどの見分けに使う)。
+model OpsTrafficDaily {
+  date      String
+  path      String
+  /// GA4の sessionSource(例: "google", "t.co", "l.instagram.com", "(direct)")
+  source    String
+  /// GA4の sessionMedium(例: "organic", "referral", "(none)")
+  medium    String
+  articleId String?
+  sessions  Int      @default(0)
+  views     Int      @default(0)
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([date, path, source, medium])
+  @@index([articleId, date])
+  @@index([date])
+}
+
+// 収集ジョブの実行記録(定期実行・管理画面からの手動実行)。
+model OpsRun {
+  id         String    @id @default(cuid())
+  /// "collect"(Search Console・GA4の取り込み)
+  kind       String
+  /// "running" | "done" | "error"
+  status     String    @default("running")
+  /// "schedule"(定期実行) | "manual"(管理画面から)
+  trigger    String    @default("schedule")
+  /// 取り込んだ期間(開始日・終了日の "YYYY-MM-DD" と、日数)
+  params     Json
+  /// 取り込み結果(件数、各データ源の状態やメッセージ)
+  result     Json?
+  errorMessage String?
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  /// 実行中は定期的に更新する。止まったものは「中断」とみなす
+  updatedAt  DateTime  @default(now()) @updatedAt
+
+  @@index([startedAt])
+}
+
+// 運用の自動化の設定(1行だけ。id は常に "default")。
+model OpsSetting {
+  id        String   @id @default("default")
+  /// true の間は、自動の変更・投稿を行わない(Discordの /pause、/resume で切り替える)。数字の取り込みと通知は止めない
+  paused    Boolean  @default(false)
+  /// タイトル・メタの最適化の動作: "shadow"(案を記録するだけで、変更しない) | "approval"(案を作り、承認されたものだけ変更する) | "auto"(上限の範囲で、自動で変更する)
+  optimizeMode    String   @default("shadow")
+  /// 1週間(直近7日)に、変更案を作る・変更する数の上限
+  weeklyCap       Int      @default(3)
+  /// 最適化の仕組みを使い始めた日時(シャドーモードの経過日数の表示に使う)
+  shadowStartedAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Discordなどへ送った通知の記録。同じ key(例: "weekly-report:2026-W50")は1回しか送らないための印にも使う。
+model OpsNotification {
+  key     String   @id
+  /// "weekly-report" | "alert" | "test"
+  kind    String
+  /// 送り先のチャンネルID
+  channel String
+  ok      Boolean
+  error   String?
+  sentAt  DateTime @default(now())
+
+  @@index([kind, sentAt])
+}
+
+// SNS(Instagram・Threads・X)の投稿ごとの反応。1つの投稿の、取得した日ごとの「累計」の値(日ごとの増分ではない)。
+// 同じ日に何度取り込んでも、その日の行を上書きする。値が取れない項目は0のまま(取得できなかったことと、0件だったことは区別しない)。
+model OpsSocialMetricDaily {
+  /// "instagram" | "threads" | "x"
+  platform   String
+  /// そのSNS側の投稿ID(Instagramのメディアid、Threads・Xの投稿id)
+  externalId String
+  /// 取得した日(日本時間 "YYYY-MM-DD")
+  date       String
+  /// サイト側の投稿ID(InstagramPost の id、SnsPost の id)。紐づかなければ null
+  postRef    String?
+  articleId  String?
+  /// "carousel"(Instagramのカルーセル) | "main"(X・Threadsのメイン投稿) | "reply"(リンクを載せた返信)
+  kind       String   @default("main")
+  postedAt   DateTime?
+  views      Int      @default(0)
+  reach      Int      @default(0)
+  likes      Int      @default(0)
+  replies    Int      @default(0)
+  reposts    Int      @default(0)
+  saves      Int      @default(0)
+  shares     Int      @default(0)
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@id([platform, externalId, date])
+  @@index([platform, date])
+  @@index([articleId, date])
+}
+
+// SNSアカウントのフォロワー数。1日1行。
+model OpsAccountDaily {
+  platform  String
+  date      String
+  followers Int
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@id([platform, date])
+}
+
+// 運用の自動化が作った、記事のタイトル(metaTitle)・メタディスクリプションの変更案。
+// 変更したあとは、変更前の28日と変更後の28日を比べて評価し、はっきり悪化していれば、変更前の値へ自動で戻す。
+model OpsProposal {
+  id        String @id @default(cuid())
+  articleId String
+  /// 今は "meta"(タイトル・メタディスクリプション)だけ
+  kind      String @default("meta")
+  /// "shadow"(シャドーモードで作った案。変更していない) | "pending"(承認待ち) | "applied"(変更済み・評価待ち)
+  /// | "kept"(評価して、そのまま残した) | "reverted"(評価の結果、元に戻した) | "rejected"(却下) | "superseded"(その後に記事が編集されたため無効)
+  /// | "nochange"(案を作ったが、いまの値のほうが良いと判断した)
+  status    String
+
+  /// 変更前・変更後の metaTitle / metaDescription(変更しない項目は、変更前と同じ値)
+  beforeMetaTitle       String  @default("")
+  beforeMetaDescription String  @default("")
+  afterMetaTitle        String  @default("")
+  afterMetaDescription  String  @default("")
+  changesTitle          Boolean @default(false)
+  changesDescription    Boolean @default(false)
+
+  /// 変更案を選んだ根拠(候補と点数・対象のクエリ・見込みのクリック数)
+  reason    Json?
+  /// 案を作ったAIモデルのID
+  model     String  @default("")
+  /// 変更した日の直前28日の実績(表示回数・クリック・順位・閲覧)
+  baseline  Json?
+  /// 評価の結果(変更後28日の実績・判定・理由)
+  evaluation Json?
+  /// この日(日本時間 yyyy-MM-dd)以降のデータで、評価する
+  evaluateAfter String?
+  /// 表示回数が足りず、評価を延ばした回数
+  extensions Int @default(0)
+  /// "auto"(自動) | "admin"(管理画面での操作)
+  appliedBy String?
+
+  createdAt   DateTime  @default(now())
+  appliedAt   DateTime?
+  evaluatedAt DateTime?
+  revertedAt  DateTime?
+
+  article Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([articleId, createdAt])
 }
