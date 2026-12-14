@@ -13,7 +13,7 @@ export function formatDayKey(key: string, withWeekday = true): string {
   return `${base}(${WEEKDAYS[weekday]})`;
 }
 
-export function BarChart({ data, height = 140 }: { data: { key: string; value: number }[]; height?: number }) {
+export function BarChart({ data, height = 140, lastLabel = "(今日)" }: { data: { key: string; value: number }[]; height?: number; lastLabel?: string }) {
   const max = Math.max(1, ...data.map((d) => d.value));
   const total = data.reduce((sum, d) => sum + d.value, 0);
   const mid = data[Math.floor(data.length / 2)];
@@ -40,7 +40,7 @@ export function BarChart({ data, height = 140 }: { data: { key: string; value: n
       <div className="mt-1 flex justify-between text-[10px] text-foreground-muted">
         <span>{formatDayKey(data[0].key, false)}</span>
         <span>{mid ? formatDayKey(mid.key, false) : ""}</span>
-        <span>{formatDayKey(data[data.length - 1].key, false)}(今日)</span>
+        <span>{formatDayKey(data[data.length - 1].key, false)}{lastLabel}</span>
       </div>
     </div>
   );

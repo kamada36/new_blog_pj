@@ -1,0 +1,286 @@
+/**
+ * 運用のSNS反応の取り込み(Instagramのインサイト、X・Threadsを受ける /api/sns-metrics、SNSの集計とレポート)の動作確認。
+ * Instagram・Google・Discordの本物は呼ばず、fetch を差し替えた偽の応答で動かす。
+ * 必ず「使い捨てのローカルDB」で実行すること(localhost 以外のDBなら実行を拒否する)。手順は verify-ops-collect.ts と同じ。
+ *
+ *   DATABASE_URL=<ローカルのURL> npx tsx --conditions=react-server scripts/verify-ops-social.ts
+ */
+import "dotenv/config";
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+
+const dbUrl = process.env.DATABASE_URL ?? "";
+if (!/^postgres(ql)?:\/\/[^/]*@(localhost|127\.0\.0\.1)[:/]/.test(dbUrl)) {
+  console.error("DATABASE_URL が localhost のDBではないため、実行を中止しました(本番・共有DBを守るため)。");
+  process.exit(1);
+}
+
+process.env.NEXT_PUBLIC_SITE_URL = "https://example.com";
+for (const key of Object.keys(process.env)) if (key.startsWith("DISCORD_")) delete process.env[key];
+delete process.env.SNS_QUEUE_TOKEN;
+
+const googleKeys = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+process.env.GSC_SERVICE_ACCOUNT_JSON = JSON.stringify({ client_email: "t@example.iam.gserviceaccount.com", private_key: googleKeys.privateKey });
+process.env.GSC_SITE_URL = "sc-domain:example.com";
+process.env.GA4_PROPERTY_ID = "123456789";
+
+const IG_USER = "17841000000000000";
+const MEDIA_OK = "media-ok";
+const MEDIA_OLD = "media-old";
+
+type InsightsMode = "ok" | "no-permission" | "mixed" | "none" | "token-invalid" | "followers-fail";
+let insightsMode: InsightsMode = "ok";
+const graphCalls: string[] = [];
+
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL) => {
+  const url = new URL(String(input));
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const apiError = (code: number, message: string, status = 400) => json({ error: { message, code } }, status);
+
+  if (url.host === "graph.facebook.com") {
+    const path = url.pathname.replace(/^\/v[\d.]+\//, "");
+    graphCalls.push(`${path}?${[...url.searchParams].filter(([k]) => k !== "access_token").map(([k, v]) => `${k}=${v}`).join("&")}`);
+    if (insightsMode === "token-invalid") return apiError(190, "Error validating access token", 401);
+    if (path === IG_USER) return insightsMode === "followers-fail" ? apiError(2, "temporary", 500) : json({ followers_count: 1234 });
+    const mediaId = path.split("/")[0];
+    if (path.endsWith("/insights")) {
+      const metric = url.searchParams.get("metric") ?? "";
+      if (insightsMode === "no-permission") return apiError(10, "(#10) Application does not have permission for this action", 403);
+      if (insightsMode === "none") return apiError(100, "Unsupported metric", 400);
+      if (insightsMode === "mixed") {
+        if (metric.includes(",")) return apiError(100, "metric[3] must be one of the following values: ...");
+        if (metric === "saved") return apiError(100, "Unsupported metric saved");
+        const values: Record<string, number> = { views: 300, reach: 200, shares: 4 };
+        return json({ data: [{ name: metric, values: [{ value: values[metric] ?? 0 }] }] });
+      }
+      return json({
+        data: [
+          { name: "views", values: [{ value: 500 }] },
+          { name: "reach", total_value: { value: 400 } },
+          { name: "saved", values: [{ value: 12 }] },
+          { name: "shares", values: [{ value: 3 }] },
+        ],
+      });
+    }
+    return json({ like_count: mediaId === MEDIA_OK ? 25 : 1, comments_count: mediaId === MEDIA_OK ? 2 : 0 });
+  }
+  if (url.host === "oauth2.googleapis.com") return json({ access_token: "fake" });
+  if (url.pathname.includes("/searchAnalytics/query") || url.pathname.includes(":runReport")) return json({});
+  if (url.pathname.includes("/.netlify/functions/")) return new Response(null, { status: 202 });
+  throw new Error(`想定外のfetch: ${url}`);
+}) as typeof fetch;
+
+async function main() {
+  const { prisma } = await import("../src/lib/prisma");
+  const { addDays, jstTodayKey } = await import("../src/lib/ops/dates");
+  const { fetchMediaSnapshot, collectInstagram } = await import("../src/lib/ops/social/instagram");
+  const { metricsPayloadSchema, parseSiteId, ingestSocialMetrics } = await import("../src/lib/ops/social/ingest");
+  const { upsertSocialMetrics } = await import("../src/lib/ops/social/store");
+  const { loadSocialReport, engagementOf } = await import("../src/lib/ops/social/report");
+  const { isQueueAuthorized } = await import("../src/lib/sns/queueAuth");
+  const { POST } = await import("../src/app/api/sns-metrics/route");
+  const { buildWeeklyReport } = await import("../src/lib/ops/discord/messages");
+  const { loadOpsReport } = await import("../src/lib/ops/report");
+  const { createCollectRun, executeCollectRun } = await import("../src/lib/ops/collect");
+
+  // ── 準備 ──
+  await prisma.opsSocialMetricDaily.deleteMany();
+  await prisma.opsAccountDaily.deleteMany();
+  await prisma.opsRun.deleteMany();
+  await prisma.opsNotification.deleteMany();
+  await prisma.instagramSetting.deleteMany();
+  await prisma.article.deleteMany({ where: { slug: { in: ["social-test", "social-test-2"] } } });
+  const user = await prisma.user.upsert({ where: { email: "ops-test@example.com" }, update: {}, create: { email: "ops-test@example.com", passwordHash: "x", name: "テスト" } });
+  const category = await prisma.category.upsert({ where: { slug: "ops-test" }, update: {}, create: { name: "テスト", slug: "ops-test" } });
+  const article = await prisma.article.create({ data: { title: "未経験からIT転職するロードマップ", slug: "social-test", contentMarkdown: "x", status: "published", categoryId: category.id, authorId: user.id } });
+  const article2 = await prisma.article.create({ data: { title: "工場の経験を職務経歴書に活かす", slug: "social-test-2", contentMarkdown: "x", status: "published", categoryId: category.id, authorId: user.id } });
+  const sns = await prisma.snsPost.create({ data: { variant: 1, mainText: "メイン", replyBody: "返信", articleId: article.id } });
+  const sns2 = await prisma.snsPost.create({ data: { variant: 1, mainText: "メイン2", replyBody: "返信2", articleId: article2.id } });
+  const today = jstTodayKey();
+
+  // ── 純粋関数 ──
+  assert.deepEqual(parseSiteId("abc"), { id: "abc", reply: false });
+  assert.deepEqual(parseSiteId("abc_r"), { id: "abc", reply: true });
+  assert.equal(engagementOf({ likes: 1, replies: 2, reposts: 3, saves: 4, shares: 5 }), 15);
+  const bearer = (token?: string) => new Request("https://x.test/", { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  assert.equal(isQueueAuthorized(bearer("abc"), {}), false, "トークン未設定は常に不許可");
+  assert.equal(isQueueAuthorized(bearer("abc"), { SNS_QUEUE_TOKEN: "abc" }), true);
+  assert.equal(isQueueAuthorized(bearer("abd"), { SNS_QUEUE_TOKEN: "abc" }), false);
+  assert.equal(isQueueAuthorized(bearer("ab"), { SNS_QUEUE_TOKEN: "abc" }), false, "長さが違っても落ちない");
+  assert.equal(isQueueAuthorized(bearer(), { SNS_QUEUE_TOKEN: "abc" }), false);
+  assert.equal(metricsPayloadSchema.safeParse({ posts: [{ siteId: "a", platform: "facebook", externalId: "1", metrics: {} }] }).success, false, "対応しないプラットフォームは不可");
+  assert.equal(metricsPayloadSchema.safeParse({ posts: [{ siteId: "a", platform: "x", externalId: "1", metrics: { views: -1 } }] }).success, false, "負の数は不可");
+  assert.equal(metricsPayloadSchema.safeParse({ posts: Array.from({ length: 301 }, () => ({ siteId: "a", platform: "x", externalId: "1", metrics: {} })) }).success, false, "301件は不可");
+
+  // ── /api/sns-metrics ──
+  const send = (body: unknown, token?: string, raw?: string) =>
+    POST(new Request("https://x.test/api/sns-metrics/", { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: raw ?? JSON.stringify(body) }));
+  const payload = {
+    posts: [
+      { siteId: sns.id, platform: "threads", externalId: "th-1", postedAt: new Date(Date.now() - 2 * 86400000).toISOString(), metrics: { views: 900, likes: 30, replies: 3, reposts: 2, quotes: 1, shares: 1 } },
+      { siteId: `${sns.id}_r`, platform: "threads", externalId: "th-1r", metrics: { views: 100, likes: 1 } },
+      { siteId: sns.id, platform: "x", externalId: "x-1", postedAt: new Date(Date.now() - 2 * 86400000).toISOString(), metrics: { views: 2000, likes: 10, reposts: 4, saves: 6 } },
+      { siteId: sns2.id, platform: "x", externalId: "x-2", postedAt: new Date(Date.now() - 1 * 86400000).toISOString(), metrics: { views: 50 } },
+      { siteId: "no-such-post", platform: "x", externalId: "x-9", metrics: { views: 1 } },
+    ],
+  };
+  assert.equal((await send(payload, "tok")).status, 404, "トークン未設定のサイトは404");
+  process.env.SNS_QUEUE_TOKEN = "tok";
+  assert.equal((await send(payload)).status, 404, "トークン無しは404");
+  assert.equal((await send(payload, "wrong")).status, 404, "違うトークンは404");
+  assert.equal((await send(null, "tok", "{not json")).status, 400, "JSONでなければ400");
+  assert.equal((await send({ posts: [{ siteId: "a" }] }, "tok")).status, 400, "形が違えば400");
+  const ok = await send(payload, "tok");
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { accepted: 4, unknown: 1 });
+  const rows = await prisma.opsSocialMetricDaily.findMany({ orderBy: [{ platform: "asc" }, { externalId: "asc" }] });
+  assert.equal(rows.length, 4);
+  const th1 = rows.find((r) => r.externalId === "th-1")!;
+  assert.equal(th1.kind, "main");
+  assert.equal(th1.reposts, 3, "リポストと引用を足して数える");
+  assert.equal(th1.articleId, article.id);
+  assert.equal(th1.postRef, sns.id);
+  assert.equal(th1.date, today);
+  assert.ok(th1.postedAt, "投稿日時が入る");
+  assert.equal(rows.find((r) => r.externalId === "th-1r")!.kind, "reply");
+  assert.equal(rows.find((r) => r.externalId === "x-1")!.saves, 6);
+  // 同じ日に送り直すと上書き(重複しない)
+  const again = { posts: [{ siteId: sns.id, platform: "threads", externalId: "th-1", metrics: { views: 1000, likes: 31 } }] };
+  assert.equal((await send(again, "tok")).status, 200);
+  assert.equal(await prisma.opsSocialMetricDaily.count({ where: { externalId: "th-1" } }), 1);
+  const updated = await prisma.opsSocialMetricDaily.findFirstOrThrow({ where: { externalId: "th-1" } });
+  assert.equal(updated.views, 1000);
+  assert.ok(updated.postedAt, "送り直しで投稿日時が消えない");
+  // 同じ投稿が1回の送信に2回あっても落ちない(後のものを使う)
+  const dup = await ingestSocialMetrics({ posts: [{ siteId: sns.id, platform: "x", externalId: "x-1", metrics: { views: 1 } }, { siteId: sns.id, platform: "x", externalId: "x-1", metrics: { views: 2 } }] });
+  assert.equal(dup.accepted, 1);
+  assert.equal((await prisma.opsSocialMetricDaily.findFirstOrThrow({ where: { externalId: "x-1" } })).views, 2);
+  // Xの数字を元に戻す
+  await ingestSocialMetrics(metricsPayloadSchema.parse({ posts: [payload.posts[2]] }));
+  assert.equal(await upsertSocialMetrics([]), 0, "空の保存は何もしない");
+
+  // ── Instagram: 1投稿の数字 ──
+  graphCalls.length = 0;
+  insightsMode = "ok";
+  assert.deepEqual(await fetchMediaSnapshot(MEDIA_OK, "t"), { likes: 25, replies: 2, views: 500, reach: 400, saves: 12, shares: 3, insights: "ok" });
+  insightsMode = "no-permission";
+  const noPerm = await fetchMediaSnapshot(MEDIA_OK, "t");
+  assert.equal(noPerm.insights, "no-permission");
+  assert.equal(noPerm.likes, 25, "インサイトの権限が無くても、いいねは取れる");
+  insightsMode = "mixed";
+  const mixed = await fetchMediaSnapshot(MEDIA_OK, "t");
+  assert.deepEqual({ views: mixed.views, reach: mixed.reach, saves: mixed.saves, shares: mixed.shares, insights: mixed.insights }, { views: 300, reach: 200, saves: 0, shares: 4, insights: "ok" }, "取れない項目があれば、取れた項目だけ使う");
+  insightsMode = "none";
+  assert.equal((await fetchMediaSnapshot(MEDIA_OK, "t")).insights, "unavailable");
+
+  // ── Instagram: 取り込み ──
+  assert.equal((await collectInstagram()).status, "skipped", "未連携ならスキップ");
+  await prisma.instagramSetting.create({ data: { id: "default", igUserId: IG_USER, igUsername: "test", accessToken: "tok", tokenExpiresAt: new Date(Date.now() - 1000) } });
+  const expired = await collectInstagram();
+  assert.equal(expired.status, "error");
+  assert.match(expired.reason ?? "", /期限/);
+  await prisma.instagramSetting.update({ where: { id: "default" }, data: { tokenExpiresAt: null } });
+
+  const mk = (variant: number, data: { status: string; mediaId: string | null; postedAt: Date | null; articleId?: string }) =>
+    prisma.instagramPost.create({ data: { variant, script: {}, caption: "c", articleId: data.articleId ?? article.id, status: data.status, mediaId: data.mediaId, postedAt: data.postedAt } });
+  const posted = await mk(1, { status: "posted", mediaId: MEDIA_OK, postedAt: new Date(Date.now() - 3 * 86400000) });
+  await mk(2, { status: "posted", mediaId: MEDIA_OLD, postedAt: new Date(Date.now() - 45 * 86400000) });
+  await mk(3, { status: "approved", mediaId: null, postedAt: null });
+
+  insightsMode = "ok";
+  graphCalls.length = 0;
+  const okRun = await collectInstagram();
+  assert.equal(okRun.status, "ok");
+  assert.equal(okRun.reason, undefined);
+  assert.deepEqual(okRun.counts, { followers: 1234, posts: 1 });
+  assert.ok(!graphCalls.some((c) => c.startsWith(MEDIA_OLD)), "30日より古い投稿は追跡しない");
+  const igRow = await prisma.opsSocialMetricDaily.findFirstOrThrow({ where: { platform: "instagram" } });
+  assert.deepEqual(
+    { externalId: igRow.externalId, postRef: igRow.postRef, articleId: igRow.articleId, kind: igRow.kind, views: igRow.views, reach: igRow.reach, likes: igRow.likes, replies: igRow.replies, saves: igRow.saves, shares: igRow.shares },
+    { externalId: MEDIA_OK, postRef: posted.id, articleId: article.id, kind: "carousel", views: 500, reach: 400, likes: 25, replies: 2, saves: 12, shares: 3 }
+  );
+  assert.equal((await prisma.opsAccountDaily.findUniqueOrThrow({ where: { platform_date: { platform: "instagram", date: today } } })).followers, 1234);
+
+  insightsMode = "no-permission";
+  const limited = await collectInstagram();
+  assert.equal(limited.status, "ok", "権限が無くても、取れた分は保存して成功扱い");
+  assert.match(limited.reason ?? "", /instagram_manage_insights/);
+  const kept = await prisma.opsSocialMetricDaily.findFirstOrThrow({ where: { platform: "instagram" } });
+  assert.equal(kept.likes, 25);
+  assert.equal(kept.views, 0, "権限が無い間は閲覧数が0で上書きされる(同じ日の行)");
+  insightsMode = "followers-fail";
+  const noFollowers = await collectInstagram();
+  assert.equal(noFollowers.status, "ok", "フォロワー数が取れなくても、投稿の数字は取り込む");
+  assert.match(noFollowers.reason ?? "", /フォロワー数/);
+  insightsMode = "token-invalid";
+  const invalid = await collectInstagram();
+  assert.equal(invalid.status, "error");
+  assert.match(invalid.reason ?? "", /登録し直して/);
+  insightsMode = "ok";
+  await collectInstagram(); // 数字を元に戻す
+
+  // ── 集計(SNS) ──
+  await prisma.opsAccountDaily.create({ data: { platform: "instagram", date: addDays(today, -8), followers: 1200 } });
+  const report = await loadSocialReport();
+  assert.equal(report.hasData, true);
+  assert.deepEqual(report.platforms.map((p) => p.platform), ["instagram", "threads", "x"]);
+  const ig = report.platforms[0];
+  assert.deepEqual({ posts7: ig.posts7, views7: ig.views7, engagement7: ig.engagement7, followers: ig.followers, delta: ig.followersDelta7 }, { posts7: 1, views7: 500, engagement7: 25 + 2 + 12 + 3, followers: 1234, delta: 34 });
+  const th = report.platforms[1];
+  assert.equal(th.posts28, 1, "返信(kind=reply)は投稿数に数えない");
+  assert.equal(th.views28, 1000, "返信の閲覧数は合計に混ぜない");
+  assert.equal(th.followers, null);
+  const x = report.platforms[2];
+  assert.equal(x.posts28, 2);
+  assert.equal(x.views28, 2050);
+  assert.deepEqual(report.topPosts.map((p) => p.externalId), ["x-1", "th-1", MEDIA_OK, "x-2"], "閲覧の多い順・返信は含めない");
+  assert.equal(report.topPosts[0].title, "未経験からIT転職するロードマップ");
+  assert.equal(report.topPosts[3].title, "工場の経験を職務経歴書に活かす");
+
+  // ── 週次レポートへの反映 ──
+  const opsReport = await loadOpsReport({ windowDays: 7 });
+  const withSocial = buildWeeklyReport({ report: opsReport, nearMiss: [], siteUrl: "https://example.com", paused: false, social: report });
+  const embeds = withSocial.embeds ?? [];
+  const socialEmbed = embeds.find((e) => e.title === "📣 SNSの反応");
+  assert.ok(socialEmbed, "週次レポートにSNSの欄が入る");
+  assert.match(socialEmbed.description ?? "", /Instagram.*フォロワー 1,234\(前週比 🟢 \+34\)/);
+  assert.match(JSON.stringify(socialEmbed.fields), /未経験からIT転職するロードマップ/);
+  assert.ok(embeds.indexOf(socialEmbed) < embeds.findIndex((e) => (e.title ?? "").includes("流入元")), "流入元の前に置く");
+  const withoutSocial = buildWeeklyReport({ report: opsReport, nearMiss: [], siteUrl: "https://example.com", paused: false, social: { hasData: false, platforms: [], topPosts: [] } });
+  assert.ok(!(withoutSocial.embeds ?? []).some((e) => e.title === "📣 SNSの反応"), "データが無ければ欄を出さない");
+  const empty = await loadSocialReport(new Date(Date.now() + 120 * 86400000));
+  assert.equal(empty.hasData, false, "古いデータだけなら、データ無しとして扱う");
+
+  // ── 取り込みの実行(Instagramも一緒に取り込まれる) ──
+  const run = await createCollectRun({ days: 7, trigger: "manual" });
+  await executeCollectRun(run.id);
+  const finished = await prisma.opsRun.findUniqueOrThrow({ where: { id: run.id } });
+  assert.equal(finished.status, "done");
+  const result = finished.result as { instagram?: { status: string; counts: Record<string, number> } };
+  assert.equal(result.instagram?.status, "ok");
+  assert.equal(result.instagram?.counts.posts, 1);
+
+  // Instagramが失敗した場合も、結果に理由つきで残る
+  insightsMode = "token-invalid";
+  const run2 = await createCollectRun({ days: 7, trigger: "manual" });
+  await executeCollectRun(run2.id);
+  const finished2 = await prisma.opsRun.findUniqueOrThrow({ where: { id: run2.id } });
+  const ig2 = (finished2.result as { instagram?: { status: string; reason?: string } }).instagram;
+  assert.equal(ig2?.status, "error");
+  assert.match(ig2?.reason ?? "", /登録し直して/);
+
+  console.log("すべての確認に成功しました。");
+  await prisma.article.deleteMany({ where: { slug: { in: ["social-test", "social-test-2"] } } });
+  await prisma.$disconnect();
+}
+
+main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    globalThis.fetch = realFetch;
+    setTimeout(() => process.exit(process.exitCode ?? 0), 100);
+  });

@@ -77,9 +77,10 @@ export function readGscCredentials(env: NodeJS.ProcessEnv = process.env): { cred
   return { credentials: { clientEmail: email, privateKey: key.replace(/\\n/g, "\n"), tokenUri } };
 }
 
-async function getAccessToken(credentials: GscCredentials, signal?: AbortSignal): Promise<string> {
+/** サービスアカウントでアクセストークンを取る。scope を変えれば、同じ認証情報でGA4など他のGoogle APIにも使える。 */
+export async function getAccessToken(credentials: GscCredentials, signal?: AbortSignal, scope: string = SCOPE): Promise<string> {
   const key = await importPKCS8(credentials.privateKey, "RS256");
-  const assertion = await new SignJWT({ scope: SCOPE })
+  const assertion = await new SignJWT({ scope })
     .setProtectedHeader({ alg: "RS256", typ: "JWT" })
     .setIssuer(credentials.clientEmail)
     .setSubject(credentials.clientEmail)
@@ -96,6 +97,16 @@ async function getAccessToken(credentials: GscCredentials, signal?: AbortSignal)
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; error_description?: string; error?: string };
   if (!res.ok || !data.access_token) throw new Error(`アクセストークンを取得できませんでした(${data.error_description ?? data.error ?? res.status})`);
   return data.access_token;
+}
+
+/**
+ * Search Consoleのプロパティ名(sc-domain:... / https://...)を環境変数から読む。
+ * プロパティ名に、引用符・空白・制御文字は含まれない。Netlifyの環境変数では、貼り付けた引用符(半角・全角とも)や
+ * 改行が値の一部になるため、すべて取り除いて読む(fetchGscQueries の中の処理と同じ)。
+ */
+export function readGscSiteUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const clean = (value: string | undefined) => value?.replace(/[\s'"`‘’“”「」]/g, "");
+  return clean(env.GSC_SITE_URL) || clean(env.NEXT_PUBLIC_SITE_URL) || undefined;
 }
 
 function isoDate(date: Date): string {

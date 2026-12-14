@@ -14,6 +14,9 @@ await build({
   entryPoints: [
     resolve(root, "netlify/functions-src/ai-job-background.ts"),
     resolve(root, "netlify/functions-src/instagram-publish-scheduled.ts"),
+    resolve(root, "netlify/functions-src/ops-run-background.ts"),
+    resolve(root, "netlify/functions-src/ops-tick-scheduled.ts"),
+    resolve(root, "netlify/functions-src/ops-discord-background.ts"),
   ],
   // 入力のファイル名のまま(ai-job-background.mjs / instagram-publish-scheduled.mjs)出力する
   outdir: resolve(root, "netlify/functions"),
