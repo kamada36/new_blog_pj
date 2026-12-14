@@ -28,7 +28,7 @@ const IG_USER = "17841000000000000";
 const MEDIA_OK = "media-ok";
 const MEDIA_OLD = "media-old";
 
-type InsightsMode = "ok" | "no-permission" | "mixed" | "none" | "token-invalid" | "followers-fail";
+type InsightsMode = "deleted" | "ok" | "no-permission" | "mixed" | "none" | "token-invalid" | "followers-fail";
 let insightsMode: InsightsMode = "ok";
 const graphCalls: string[] = [];
 
@@ -44,6 +44,9 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
     if (insightsMode === "token-invalid") return apiError(190, "Error validating access token", 401);
     if (path === IG_USER) return insightsMode === "followers-fail" ? apiError(2, "temporary", 500) : json({ followers_count: 1234 });
     const mediaId = path.split("/")[0];
+    if (insightsMode === "deleted") {
+      return json({ error: { message: `Unsupported get request. Object with ID '${mediaId}' does not exist`, code: 100, error_subcode: 33 } }, 400);
+    }
     if (path.endsWith("/insights")) {
       const metric = url.searchParams.get("metric") ?? "";
       if (insightsMode === "no-permission") return apiError(10, "(#10) Application does not have permission for this action", 403);
@@ -269,6 +272,13 @@ async function main() {
   const ig2 = (finished2.result as { instagram?: { status: string; reason?: string } }).instagram;
   assert.equal(ig2?.status, "error");
   assert.match(ig2?.reason ?? "", /登録し直して/);
+
+  // Instagram側で削除された投稿は、失敗ではなく「削除済み」として扱う(フォロワー数は取れる)
+  insightsMode = "deleted";
+  const gone = await collectInstagram();
+  assert.equal(gone.status, "ok");
+  assert.match(gone.reason ?? "", /削除されている/);
+  assert.doesNotMatch(gone.reason ?? "", /失敗/);
 
   console.log("すべての確認に成功しました。");
   await prisma.article.deleteMany({ where: { slug: { in: ["social-test", "social-test-2"] } } });
