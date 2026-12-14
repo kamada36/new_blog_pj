@@ -27,6 +27,11 @@ function isPermissionError(error: unknown): boolean {
   return error instanceof InstagramApiError && (error.code === 10 || error.code === 200 || /permission/i.test(error.message));
 }
 
+/** Instagram側で削除された投稿か(存在しないIDへの問い合わせ: code 100 / subcode 33) */
+function isDeletedMediaError(error: unknown): boolean {
+  return error instanceof InstagramApiError && error.code === 100 && (error.subcode === 33 || /does not exist/i.test(error.message));
+}
+
 export interface MediaSnapshot {
   likes: number;
   replies: number;
@@ -126,6 +131,8 @@ export async function collectInstagram(now: Date = new Date()): Promise<SourceSu
     let noPermission = 0;
     let unavailable = 0;
     let failed = 0;
+    let deleted = 0;
+    let firstFailure: string | undefined;
     const rows: SocialMetricRow[] = [];
     await mapLimit(posts, CONCURRENCY, async (post) => {
       try {
@@ -150,7 +157,12 @@ export async function collectInstagram(now: Date = new Date()): Promise<SourceSu
         });
       } catch (error) {
         if (error instanceof InstagramApiError && error.tokenInvalid) throw error;
-        failed++;
+        if (isDeletedMediaError(error)) {
+          deleted++;
+        } else {
+          failed++;
+          firstFailure ??= error instanceof Error ? error.message : String(error);
+        }
       }
     });
     counts.posts = await upsertSocialMetrics(rows);
@@ -159,8 +171,10 @@ export async function collectInstagram(now: Date = new Date()): Promise<SourceSu
     if (note) notes.push(note);
     if (noPermission > 0) notes.push("閲覧・リーチ・保存・シェアは、インサイトの権限(instagram_manage_insights)が無いため取得できていません(いいね・コメント数だけ保存しました)。");
     if (unavailable > 0) notes.push(`${unavailable}件の投稿で、インサイトが取得できませんでした。`);
-    if (failed > 0) notes.push(`${failed}件の投稿の取得に失敗しました。`);
-    const status = rows.length > 0 ? "ok" : "error";
+    if (deleted > 0) notes.push(`${deleted}件の投稿は、Instagram側で削除されているため、数字を取っていません。`);
+    if (failed > 0) notes.push(`${failed}件の投稿の取得に失敗しました(${firstFailure ?? "原因不明"})。`);
+    // 取れた投稿が無くても、削除済みの投稿だけなら失敗ではない
+    const status = rows.length > 0 ? "ok" : failed > 0 ? "error" : counts.followers !== undefined ? "ok" : "empty";
     return { status, reason: notes.length ? notes.join(" ") : undefined, counts };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
