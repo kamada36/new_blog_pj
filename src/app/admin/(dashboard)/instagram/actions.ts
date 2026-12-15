@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getSessionUser } from "@/lib/auth";
 import { describeAiError } from "@/lib/ai/provider";
 import { InstagramApiError } from "@/lib/instagram/api";
+import { AiTimeoutError } from "@/lib/instagram/generate";
 import { isTimeKey, parseTimeFrame } from "@/lib/instagram/format";
 import { CAPTION_GUIDE_MAX, COVER_FONTS, CTA_TEXT_LIMITS, handleFromLink } from "@/lib/instagram/options";
 import { getModel } from "@/lib/ai/models";
@@ -31,7 +32,8 @@ import {
 } from "@/lib/instagram/store";
 import { prisma } from "@/lib/prisma";
 
-type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
+/** retryable: もう一度押せば通ることが多い失敗(AIの応答の時間切れ)。画面側が、自動でもう1回やり直す。 */
+type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string; retryable?: boolean };
 
 const SESSION_EXPIRED = "セッションが切れました。ログインし直してください。";
 /** 「今すぐ投稿」で、Instagramの処理を待つ時間の目安。Netlifyの関数は60秒で打ち切られる。 */
@@ -127,10 +129,14 @@ export async function pickInstagramCandidatesAction(input: { count: number; excl
  */
 export async function createInstagramScriptAction(input: { articleId: string; variant: number; modelId?: string }): Promise<ActionResult<{ id: string; pageCount: number }>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const startedAt = Date.now();
   try {
-    return { ok: true, ...(await createDraftScript(String(input.articleId), Number(input.variant), input.modelId ? String(input.modelId) : undefined)) };
+    const created = await createDraftScript(String(input.articleId), Number(input.variant), input.modelId ? String(input.modelId) : undefined);
+    console.log(`[instagram] 台本を作成しました(${Date.now() - startedAt}ms, モデル: ${input.modelId || "標準"})`);
+    return { ok: true, ...created };
   } catch (error) {
     console.error("[instagram] 台本の作成に失敗しました:", error);
+    if (error instanceof AiTimeoutError) return { ok: false, error: error.message, retryable: true };
     return { ok: false, error: errorMessage(error, "台本の作成に失敗しました。") };
   }
 }
@@ -142,6 +148,7 @@ export async function regenerateInstagramScriptAction(id: string, modelId?: stri
     return { ok: true, ...(await regenerateScript(String(id), modelId ? String(modelId) : undefined)) };
   } catch (error) {
     console.error("[instagram] 台本の作り直しに失敗しました:", error);
+    if (error instanceof AiTimeoutError) return { ok: false, error: error.message, retryable: true };
     return { ok: false, error: errorMessage(error, "台本の作り直しに失敗しました。") };
   }
 }
@@ -153,8 +160,10 @@ export async function renderInstagramPagesAction(input: z.input<typeof pagesSche
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   const parsed = pagesSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "描くページの指定が正しくありません。" };
+  const startedAt = Date.now();
   try {
     await renderPostPages(parsed.data.id, parsed.data.from, parsed.data.count);
+    console.log(`[instagram] 画像を描きました(${parsed.data.from}〜+${parsed.data.count}枚, ${Date.now() - startedAt}ms)`);
     return { ok: true };
   } catch (error) {
     console.error("[instagram] 画像の描画に失敗しました:", error);

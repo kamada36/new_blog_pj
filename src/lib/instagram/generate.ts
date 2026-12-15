@@ -20,6 +20,19 @@ const MAX_ATTEMPTS = 3;
 // Netlifyの関数は約60秒で打ち切られる。AIの1回が遅いモデル(Pro・Claudeなど)では、再試行を重ねると、それだけで時間切れになるため、
 // 最初の失敗から、これだけ時間がたっていたら、再試行せず、失敗として返す(画面で、もう一度押してもらう)。
 const RETRY_BUDGET_MS = 30_000;
+// 1回の呼び出し(台本づくり)に使える時間の上限。AIが混んでいて遅いときに、再試行が重なって60秒を超えると、関数が途中で打ち切られ、
+// 画面には「サーバーの応答が途中で切れました」としか出ない。それより前に、こちらから切り上げて、わかるメッセージで返す。
+const TOTAL_BUDGET_MS = 48_000;
+/** 再試行を始めるには、最低でもこれだけ時間が残っていること */
+const MIN_ATTEMPT_MS = 12_000;
+
+/** AIの応答が時間内に返らなかった(もう一度試せば通ることが多い) */
+export class AiTimeoutError extends Error {
+  constructor() {
+    super("AIの応答に時間がかかりすぎました(AIが混んでいる可能性があります)。もう一度試してください。何度も続くときは、別のAIモデルを選んでください。");
+    this.name = "AiTimeoutError";
+  }
+}
 
 /** 表紙の表情の候補(キャラクターごと)。毎回同じ表情にならないよう、呼び出しのたびに、ここからランダムに数個だけAIへ渡す。 */
 const COVER_EMOTION_POOL = {
@@ -157,7 +170,15 @@ export async function generateInstagramScript(article: InstagramArticleSource, v
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const { system, prompt } = buildPrompts(article, variant, retryNote);
-    const text = await generateShortText(model, system, prompt);
+    const remaining = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (attempt > 0 && remaining < MIN_ATTEMPT_MS) break;
+    let text: string;
+    try {
+      text = await generateShortText(model, system, prompt, { abortSignal: AbortSignal.timeout(Math.max(remaining, 1000)), maxRetries: 1 });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || /aborted|timed? ?out/i.test(error.message))) throw new AiTimeoutError();
+      throw error;
+    }
     try {
       return parseScriptText(text, variant);
     } catch (error) {

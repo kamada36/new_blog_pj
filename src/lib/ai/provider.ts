@@ -270,8 +270,13 @@ export async function generateWithContinuation(params: GenerationParams): Promis
 }
 
 /** 短い構造化出力・補助的な生成用(SEOメタ、アイキャッチのプロンプト等)。失敗時は例外を投げる。 */
-export async function generateShortText(modelId: string, system: string, prompt: string): Promise<string> {
+export async function generateShortText(
+  modelId: string,
+  system: string,
+  prompt: string,
+  options: { abortSignal?: AbortSignal; maxRetries?: number } = {}
+): Promise<string> {
   const { model } = resolveLanguageModel(modelId);
-  const result = await generateText({ model, system, prompt, providerOptions: providerOptionsFor(modelId) });
+  const result = await generateText({ model, system, prompt, providerOptions: providerOptionsFor(modelId), ...options });
   return result.text;
 }

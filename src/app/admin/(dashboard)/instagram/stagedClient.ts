@@ -14,7 +14,7 @@ import {
 /** 1回の呼び出しで描く枚数 */
 const PAGES_PER_CALL = 2;
 
-export type StepResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
+export type StepResult<T = object> = ({ ok: true } & T) | { ok: false; error: string; retryable?: boolean };
 export type Progress = (message: string) => void;
 
 /** 時間切れや、画面が古いときなど、英語や技術的なメッセージのエラーを、わかりやすい説明にする。 */
@@ -40,6 +40,14 @@ async function withOneRetry<T extends { ok: boolean }>(task: () => Promise<T>): 
       if (attempt >= 1) return { ok: false, error: friendlyError(error, "処理に失敗しました。") };
     }
   }
+}
+
+/** 台本づくり(AI)を呼ぶ。AIの応答が時間切れ(retryable)だったときは、もう1回だけ、続けてやり直す。 */
+async function scriptStep<T extends { ok: boolean; retryable?: boolean }>(task: () => Promise<T>, onProgress?: Progress): Promise<T> {
+  const first = await task();
+  if (first.ok || !first.retryable) return first;
+  onProgress?.("AIの応答が遅れています。もう一度、台本を作っています…");
+  return task();
 }
 
 /** 画像をすべて描いて、仕上げる。pageCount は、スライドの総枚数(表紙+本編+まとめ)。 */
@@ -74,7 +82,7 @@ export async function createDraftWithImages(
   onProgress?.("台本をAIで作成中…");
   let script;
   try {
-    script = await createInstagramScriptAction(input);
+    script = await scriptStep(() => createInstagramScriptAction(input), onProgress);
   } catch (error) {
     return { ok: false, error: friendlyError(error, "台本の作成に失敗しました。") };
   }
@@ -92,7 +100,7 @@ export async function regenerateWithImages(id: string, modelId: string | undefin
   onProgress?.("台本をAIで作成中…");
   let script;
   try {
-    script = await regenerateInstagramScriptAction(id, modelId);
+    script = await scriptStep(() => regenerateInstagramScriptAction(id, modelId), onProgress);
   } catch (error) {
     return { ok: false, error: friendlyError(error, "台本の作り直しに失敗しました。") };
   }
