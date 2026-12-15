@@ -6,10 +6,12 @@ import { jstDateKey } from "@/lib/viewAnalytics";
 import { addDaysToDateKey } from "@/lib/sns/schedule";
 import { isUsedHistory } from "@/lib/sns/rotation";
 import { getRotationUsage, getSnsSettings, getSnsStats } from "@/lib/sns/store";
+import { getWeeklySettings, targetWeekStart, weekdayOf } from "@/lib/sns/weekly";
 import { GeneratePanel } from "./GeneratePanel";
 import { PostList, type SnsPostRow } from "./PostList";
 import { RotationOverview } from "./RotationOverview";
 import { SchedulePanel } from "./SchedulePanel";
+import { WeeklyPanel } from "./WeeklyPanel";
 
 // 紹介文の作成(Server Action)はAIを何度も呼ぶため、時間がかかる。このページから呼ぶServer Actionの実行時間の上限を引き上げる。
 export const maxDuration = 300;
@@ -55,9 +57,10 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
         ? [{ scheduledDate: { sort: "asc", nulls: "last" } }, { scheduledTime: "asc" }, ...byArticle]
         : byArticle;
 
-  const [stats, settings, usage, total, rows] = await Promise.all([
+  const [stats, settings, weekly, usage, total, rows] = await Promise.all([
     getSnsStats(),
     getSnsSettings(),
+    getWeeklySettings(),
     getRotationUsage(),
     prisma.snsPost.count({ where }),
     prisma.snsPost.findMany({
@@ -86,6 +89,9 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
 
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
   const today = jstDateKey(new Date());
+  // 次に自動作成が動く日曜(今日が日曜なら、今日の朝の分が済んでいるとみなして、次の週の日曜)
+  const nextRun = addDaysToDateKey(today, weekdayOf(today) === 0 ? 7 : 7 - weekdayOf(today));
+  const nextStart = targetWeekStart(nextRun, weekly.weeksAhead);
   const usageByArticle = new Map(usage.map((u) => [u.articleId, u]));
   const posts: SnsPostRow[] = rows.map((row) => ({
     id: row.id,
@@ -150,6 +156,14 @@ export default async function AdminSnsPage({ searchParams }: PageProps<"/admin/s
           frames={settings.frames}
           replyDelayMin={settings.replyDelayMin}
           replyDelayMax={settings.replyDelayMax}
+        />
+        <WeeklyPanel
+          enabled={weekly.enabled}
+          postsPerDay={weekly.postsPerDay}
+          weeksAhead={weekly.weeksAhead}
+          nextRun={nextRun}
+          nextStart={nextStart}
+          nextEnd={addDaysToDateKey(nextStart, 6)}
         />
         <RotationOverview usage={usage} />
       </div>

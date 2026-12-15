@@ -6,6 +6,7 @@ import { notifyAfterCollect } from "./afterCollect";
 import { runOptimizeStep, type OptimizeSummary } from "./optimize/run";
 import { buildArticleIndex } from "./paths";
 import { collectInstagram } from "./social/instagram";
+import { runWeeklyPlan, type WeeklySummary } from "@/lib/sns/weekly";
 import { fetchGa4Daily, fetchGscDaily, type SourceStatus } from "./sources";
 import { upsertGa4Pages, upsertGa4Traffic, upsertGscPages, upsertGscQueries } from "./store";
 
@@ -39,6 +40,8 @@ export interface CollectResult {
   instagram?: SourceSummary;
   /** 段階4で追加。タイトル・メタの最適化の、この回の結果 */
   optimize?: OptimizeSummary;
+  /** SNS投稿案の週次の自動作成(日曜に、設定がオンのときだけ) */
+  sns?: WeeklySummary;
 }
 
 export class RunAlreadyActiveError extends Error {
@@ -132,10 +135,15 @@ export async function executeCollectRun(runId: string, options: { signal?: Abort
     const optimize = await runOptimizeStep({ heartbeat }).catch(
       (error): OptimizeSummary => ({ status: "error", reason: `最適化に失敗しました(${error instanceof Error ? error.message : String(error)})。`, mode: "shadow", evaluated: [], created: [], errors: [] })
     );
+    // SNS投稿案の週次の自動作成(日曜で、設定がオンのときだけ動く)。失敗しても、取り込みの結果には影響させない
+    await heartbeat();
+    const sns = await runWeeklyPlan({ heartbeat }).catch(
+      (error): WeeklySummary => ({ status: "error", reason: `SNS投稿案の自動作成に失敗しました(${error instanceof Error ? error.message : String(error)})。`, start: "", end: "", generatedArticles: 0, scheduled: 0, reused: 0, rephrased: 0, emptySlots: 0, awaitingApproval: 0, waiting: [], errors: [] })
+    );
     // 本番のバックグラウンド関数で記事を変更したときは、公開ページのキャッシュの更新を依頼する(それ以外では何もしない)
     await notifyRevalidation((process.env.DEPLOY_URL || process.env.URL || "").replace(/\/+$/, "") || undefined);
 
-    const result: CollectResult = { gsc, ga4, instagram, optimize };
+    const result: CollectResult = { gsc, ga4, instagram, optimize, ...(sns ? { sns } : {}) };
     // 設定済みのデータ源がすべて失敗したときだけ「失敗」。未設定(スキップ)や0件は、失敗にしない
     const statuses = [gsc.status, ga4.status, instagram.status];
     const failed = statuses.includes("error") && !statuses.includes("ok");

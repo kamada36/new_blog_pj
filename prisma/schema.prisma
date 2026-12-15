@@ -213,6 +213,12 @@ model SnsSetting {
   /// メイン投稿から返信までの間隔(分)の範囲。この範囲でランダムに決める
   replyDelayMin Int    @default(3)
   replyDelayMax Int    @default(7)
+  /// 毎週日曜に、数週間先の投稿案を自動で作って承認待ちにするか(運用の自動化。承認は人が行う)
+  weeklyAuto        Boolean @default(false)
+  /// 自動で作る週の、1日あたりの投稿数
+  weeklyPostsPerDay Int     @default(3)
+  /// 自動で作る週が、今週から何週先か(2なら、日曜に「来週の次の週」の月〜日を作る)
+  weeklyWeeksAhead  Int     @default(2)
 }
 
 // AIリライト(/admin/rewrite)の「元に戻す」用バックアップ。

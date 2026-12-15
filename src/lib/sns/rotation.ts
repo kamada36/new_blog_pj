@@ -93,8 +93,11 @@ type Supply =
   | { kind: "waiting"; reason: WaitingReason }
   | { kind: "excluded" };
 
-/** この記事が次に使える文面。 */
-function nextSupply(posts: SimPost[]): Supply {
+/**
+ * この記事が次に使える文面。
+ * reserveDrafts が true なら、承認前(承認待ち)の文面にも、日付だけを予約する(承認待ちのまま。承認されないまま投稿日を過ぎたら、予約は解除される)。
+ */
+function nextSupply(posts: SimPost[], reserveDrafts = false): Supply {
   if (posts.length === 0) return { kind: "waiting", reason: "noText" };
 
   const variants = new Map<number, { latest: SimPost; uses: number; lastKey: string }>();
@@ -117,6 +120,12 @@ function nextSupply(posts: SimPost[]): Supply {
     .filter((p) => p.status === "approved")
     .sort((a, b) => usesOf(a.variant) - usesOf(b.variant) || a.variant - b.variant || a.cycle - b.cycle)[0];
   if (fresh) return { kind: "fresh", post: fresh };
+  if (reserveDrafts) {
+    const draft = unused
+      .filter((p) => p.status === "draft")
+      .sort((a, b) => usesOf(a.variant) - usesOf(b.variant) || a.variant - b.variant || a.cycle - b.cycle)[0];
+    if (draft) return { kind: "fresh", post: draft };
+  }
   if (unused.length > 0) return { kind: "waiting", reason: "needsApproval" };
 
   const [, chosen] = live.sort(([a, x], [b, y]) => x.uses - y.uses || x.lastKey.localeCompare(y.lastKey) || a - b)[0];
@@ -182,8 +191,10 @@ export function planRotation(params: {
   days: number;
   postsPerDay: number;
   slotCount: number;
+  /** 承認前の文面にも、日付を予約する(週次の自動作成用) */
+  reserveDrafts?: boolean;
 }): RotationPlan {
-  const { articles, occupied, today, startDate, days, postsPerDay, slotCount } = params;
+  const { articles, occupied, today, startDate, days, postsPerDay, slotCount, reserveDrafts = false } = params;
 
   const capacityBySlot = new Map<number, number>();
   for (let i = 0; i < postsPerDay; i++) {
@@ -202,7 +213,7 @@ export function planRotation(params: {
   function pick(date: string): { sim: SimArticle; supply: Extract<Supply, { kind: "fresh" | "reuse" }> } | { blockers: WaitingArticle[] } {
     const blockers: WaitingArticle[] = [];
     for (const sim of [...sims].sort(compareQueue)) {
-      const supply = nextSupply(sim.posts);
+      const supply = nextSupply(sim.posts, reserveDrafts);
       if (supply.kind === "excluded") continue;
       if (supply.kind === "waiting") {
         blockers.push({ articleId: sim.article.id, title: sim.article.title, reason: supply.reason });
