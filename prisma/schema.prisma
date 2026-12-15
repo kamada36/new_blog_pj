@@ -466,6 +466,12 @@ model InstagramSetting {
   weekdays         String    @default("1,3,5")
   /// 投稿時間帯(日本時間 "HH:mm-HH:mm")。この範囲でランダムに時刻を決める
   timeFrame        String    @default("19:00-21:00")
+  /// 毎週日曜に、数週間先の投稿案(台本・予定日)を自動で作って承認待ちにするか(承認・画像づくりは人が行う)
+  weeklyAuto       Boolean   @default(false)
+  /// 自動で作る週の、投稿の本数(1日1投稿まで)
+  weeklyCount      Int       @default(3)
+  /// 自動で作る週が、今週から何週先か
+  weeklyWeeksAhead Int       @default(2)
   /// 連携中のInstagramアカウント(Instagram APIのユーザーIDとユーザー名)
   igUserId         String?
   igUsername       String?

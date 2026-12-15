@@ -61,6 +61,20 @@ export function pickNextSlots(request: SlotRequest, count: number): Date[] {
   return result;
 }
 
+/**
+ * 日付(日本時間の yyyy-MM-dd)ごとに、時間帯の範囲内でランダムな投稿時刻を決める。日付と同じ順で返す。
+ * 週次の自動作成が、狙いの週の投稿予定を、承認前に予約するために使う。
+ */
+export function pickSlotsForDays(dayKeys: string[], frame: IgTimeFrame, random: () => number = Math.random): Date[] {
+  const start = timeToMinutes(frame.start);
+  const end = timeToMinutes(frame.end);
+  return dayKeys.map((key) => {
+    const [year, month, day] = key.split("-").map(Number);
+    const dayStart = Date.UTC(year, month - 1, day) - JST_OFFSET_MS;
+    return atJstTime(dayStart, start + Math.floor(random() * Math.max(1, end - start)));
+  });
+}
+
 /** 日本時間の「M/D(曜) HH:mm」。画面の表示用。 */
 export function formatJst(date: Date): string {
   const p = jstParts(date);

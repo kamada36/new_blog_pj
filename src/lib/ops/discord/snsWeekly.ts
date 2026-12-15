@@ -5,6 +5,7 @@ import { clip, enforceLimits, FLAG_SILENT, type DiscordMessage } from "./message
 import { sendOnce, siteBaseUrl, type SendOutcome } from "./notify";
 import { getWeeklySettings, nextMondayAfter, weekdayOf, type WeeklySummary } from "@/lib/sns/weekly";
 import { addDaysToDateKey } from "@/lib/sns/schedule";
+import { getInstagramWeeklySettings, type InstagramWeeklySummary } from "@/lib/instagram/weekly";
 
 // SNS投稿の週次の自動作成(日曜)のお知らせと、承認のリマインド(金曜)を、承認待ちのチャンネルへ送る。
 // 承認は管理画面「SNS投稿」で行う(Discordのボタンでは承認しない)。
@@ -85,6 +86,61 @@ export async function sendSnsReminderIfDue(now: Date, config: DiscordConfig): Pr
     kind: "approval",
     channel: "approval",
     message: buildSnsReminderMessage({ unapproved, firstDate: first?.scheduledDate ?? null, nextWeekCount, nextWeekStart }, siteBaseUrl()),
+    config,
+  });
+}
+
+// ─── Instagram投稿案 ─────────────────────────────────────────────────────
+
+function igLinkRow(siteUrl: string): DiscordMessage["components"] {
+  return [{ type: 1, components: [{ type: 2, style: BUTTON_LINK, label: "Instagram投稿の管理画面を開く", url: `${siteUrl}/admin/instagram/` }] }];
+}
+
+export function buildInstagramWeeklyMessage(summary: InstagramWeeklySummary, siteUrl: string): DiscordMessage {
+  const lines = [
+    `**${formatRange(summary.start, summary.end)}** の投稿案を用意しました(承認待ち **${summary.awaitingApproval}件**: 新しく台本を作成 ${summary.created}件、溜まっていた案に日付を予約 ${summary.reservedExisting}件)。`,
+    summary.needImages > 0
+      ? `**画像がまだ作られていない案が ${summary.needImages}件あります。** 管理画面を開いて「画像をまとめて作る」を押し、内容を確認して承認してください。`
+      : "管理画面で内容を確認して、承認してください。",
+    "承認した案は、予約した日時に自動で投稿されます。承認しないまま日時を過ぎた案は、投稿されません。",
+    ...summary.errors.slice(0, 3),
+  ];
+  return enforceLimits({
+    embeds: [{ title: "📸 Instagramの投稿案を作りました", description: clip(lines.join("\n"), 1800), color: summary.errors.length ? COLOR_WARN : COLOR_INFO }],
+    components: igLinkRow(siteUrl),
+    flags: FLAG_SILENT,
+  });
+}
+
+/** Instagramの自動作成の結果を、承認待ちのチャンネルへ送る(狙いの週ごとに1回)。 */
+export async function sendInstagramWeeklyResult(summary: InstagramWeeklySummary, config: DiscordConfig, today: string): Promise<SendOutcome | null> {
+  if (summary.status === "skipped") return null;
+  if (summary.status === "error") {
+    return sendOnce({ key: `ig-weekly-error:${today}`, kind: "alert", channel: "alert", message: enforceLimits({ embeds: [{ title: "Instagram投稿案の自動作成に失敗しました", description: clip(summary.reason ?? "原因は不明です。", 900), color: 0xef4444 }] }), config });
+  }
+  if (summary.created === 0 && summary.reservedExisting === 0 && summary.errors.length === 0) return null;
+  return sendOnce({ key: `ig-weekly:${summary.start}`, kind: "approval", channel: "approval", message: buildInstagramWeeklyMessage(summary, siteBaseUrl()), config });
+}
+
+/** 金曜に、未承認のInstagram投稿案があれば知らせる(その日1回まで)。自動作成がオフなら何もしない。 */
+export async function sendInstagramReminderIfDue(now: Date, config: DiscordConfig): Promise<SendOutcome | null> {
+  const today = jstTodayKey(now);
+  if (weekdayOf(today) !== 5) return null;
+  const settings = await getInstagramWeeklySettings();
+  if (!settings.enabled) return null;
+  const drafts = await prisma.instagramPost.findMany({ where: { status: "draft", scheduledAt: { gt: now } }, select: { scheduledAt: true, slideUrls: true }, orderBy: { scheduledAt: "asc" } });
+  if (drafts.length === 0) return null;
+  const needImages = drafts.filter((d) => !Array.isArray(d.slideUrls) || d.slideUrls.length < 2).length;
+  const first = drafts[0].scheduledAt;
+  const lines = [
+    `承認待ちのInstagram投稿案が **${drafts.length}件** あります${first ? `(いちばん早い予定: ${new Date(first.getTime() + 9 * 3600 * 1000).toISOString().slice(5, 16).replace("-", "/").replace("T", " ")})` : ""}。承認しないと、その分は投稿されません。`,
+    needImages > 0 ? `画像がまだの案が ${needImages}件あります(「画像をまとめて作る」で作れます)。` : "",
+  ].filter(Boolean);
+  return sendOnce({
+    key: `ig-reminder:${today}`,
+    kind: "approval",
+    channel: "approval",
+    message: enforceLimits({ embeds: [{ title: "⏰ Instagram投稿の承認のお知らせ", description: lines.join("\n"), color: COLOR_WARN }], components: igLinkRow(siteBaseUrl()), flags: FLAG_SILENT }),
     config,
   });
 }

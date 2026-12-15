@@ -28,6 +28,16 @@ await build({
   target: "node20",
   conditions: ["react-server"],
   alias: { "next/cache": resolve(root, "netlify/shims/next-cache.ts") },
+  plugins: [
+    {
+      // Instagramのスライド画像を描くコード(next/og・sharp など、重く、ネイティブの部品を使う)は、これらの関数では動かさない。
+      // store.ts が必要なときだけ読み込む(import("./render"))ので、関数の中へは取り込まず、外部のままにする(呼ばれることはない)。
+      name: "external-instagram-render",
+      setup(b) {
+        b.onResolve({ filter: /^\.\/render$/ }, (args) => (args.importer.includes("instagram") ? { path: args.path, external: true } : undefined));
+      },
+    },
+  ],
   // ESMの出力でも、CommonJS形式の依存(pg など)が require を使えるようにする
   banner: {
     js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
