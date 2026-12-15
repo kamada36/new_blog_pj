@@ -230,6 +230,8 @@ test("pushMetricsToSite_ はThreads/Xの反応を集めてサイトへ送る", (
   seedPostedRows(e);
   let sent = null;
   e.env.handler = (url, options) => {
+    if (url.includes("/threads_insights?metric=followers_count")) return { code: 200, body: { data: [{ name: "followers_count", total_value: { value: 321 } }] } };
+    if (url.startsWith("https://api.twitter.com/2/users/me")) { assert.match(options.headers.Authorization, /^OAuth /); return { code: 200, body: { data: { public_metrics: { followers_count: 654 } } } }; }
     if (url.startsWith("https://graph.threads.net/")) return { code: 200, body: { data: [{ name: "views", values: [{ value: 90 }] }, { name: "likes", values: [{ value: 5 }] }] } };
     if (url.startsWith("https://api.twitter.com/2/tweets?")) {
       assert.match(options.headers.Authorization, /^OAuth /);
@@ -241,6 +243,8 @@ test("pushMetricsToSite_ はThreads/Xの反応を集めてサイトへ送る", (
   };
   const message = e.run("pushMetricsToSite_()");
   assert.match(message, /3 件の反応を送りました/);
+  assert.match(message, /フォロワー数: Threads 321、X 654/);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.accounts)), [{ platform: "threads", followers: 321 }, { platform: "x", followers: 654 }]);
   const byKey = Object.fromEntries(sent.posts.map((p) => [`${p.platform}:${p.externalId}`, p]));
   assert.equal(byKey["threads:t-1"].siteId, "p1"); assert.equal(byKey["threads:t-1"].metrics.views, 90);
   assert.equal(byKey["threads:t-2"].siteId, "p1_r");
@@ -304,7 +308,7 @@ test("対象が無いときは、送信せずに説明する", () => {
   e.props.SITE_BASE_URL = "https://site.example";
   e.props.SITE_QUEUE_TOKEN = "tok";
   assert.match(e.run("pushMetricsToSite_()"), /対象の投稿/);
-  assert.equal(e.fetchLog.length, 0);
+  assert.ok(!e.fetchLog.some((f) => String(f.url || f).includes("/api/sns-metrics/")), "送るものが無いときは、サイトへ送らない");
 });
 
 // 5. 毎日の実行
