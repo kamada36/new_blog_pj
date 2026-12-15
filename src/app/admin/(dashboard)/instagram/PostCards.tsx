@@ -12,6 +12,7 @@ import {
   publishInstagramNowAction,
   rescheduleInstagramAction,
   retryInstagramAction,
+  revertInstagramToDraftAction,
   skipInstagramAction,
   unapproveInstagramAction,
 } from "./actions";
@@ -419,6 +420,20 @@ function PostCard({
           <a href={post.permalink} target="_blank" rel="noreferrer" className={BUTTON}>
             Instagramで開く
           </a>
+        )}
+        {status === "posted" && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              window.confirm(
+                "この投稿を下書きに戻します。\n投稿の記録(URL・投稿日時)は消え、もう一度、承認・投稿できる状態になります。\n\nInstagramにまだ残っている場合は、先にInstagram側で削除してください(そのまま再投稿すると、二重投稿になります)。\nよろしいですか?"
+              ) && run(() => revertInstagramToDraftAction(post.id), "下書きに戻しました。")
+            }
+            className={BUTTON}
+          >
+            下書きに戻す
+          </button>
         )}
         {canEdit && (
           <button type="button" disabled={busy} onClick={() => setEditing((v) => !v)} className={BUTTON}>

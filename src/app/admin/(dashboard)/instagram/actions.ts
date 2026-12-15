@@ -20,6 +20,7 @@ import {
   renderPostPages,
   reschedule,
   retry,
+  revertToDraft,
   saveEdit,
   skipPost,
   unapprove,
@@ -227,6 +228,12 @@ export async function rescheduleInstagramAction(input: { id: string; scheduledAt
 export async function retryInstagramAction(id: string): Promise<ActionResult> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   return (await retry(String(id))) ? { ok: true } : { ok: false, error: "エラーの投稿だけ、再試行できます。" };
+}
+
+/** 投稿済みの投稿を下書きに戻す(Instagram側で削除したあとに、もう一度使うため)。 */
+export async function revertInstagramToDraftAction(id: string): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  return (await revertToDraft(String(id))) ? { ok: true } : { ok: false, error: "投稿済みの投稿だけ、下書きに戻せます。" };
 }
 
 /** 承認済み(未承認なら承認して)の投稿を、予定を待たずに、いますぐ投稿する。 */

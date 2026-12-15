@@ -380,6 +380,19 @@ export async function retry(id: string): Promise<boolean> {
   return res.count > 0;
 }
 
+/**
+ * 投稿済みの投稿を、下書きに戻す(Instagram側で削除したあとに、もう一度使うため)。
+ * 投稿の記録(投稿ID・URL・日時・コンテナ)は消す。台本・キャプション・画像はそのまま残す。
+ * Instagramに残っているかどうかは、ここでは調べない(呼び出し側の確認に任せる)。
+ */
+export async function revertToDraft(id: string): Promise<boolean> {
+  const res = await prisma.instagramPost.updateMany({
+    where: { id, status: "posted" },
+    data: { status: "draft", scheduledAt: null, creationId: null, mediaId: null, permalink: null, postedAt: null, attempts: 0, errorMessage: null },
+  });
+  return res.count > 0;
+}
+
 /** 投稿(画像も)を削除する。投稿済みのものは、履歴として残すため削除できない。 */
 export async function deletePost(id: string): Promise<boolean> {
   const post = await prisma.instagramPost.findUnique({ where: { id }, select: { status: true, slideKeys: true } });
