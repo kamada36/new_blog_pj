@@ -2879,7 +2879,8 @@ const SITE_PROP_TOKEN = 'SITE_QUEUE_TOKEN';
 const SITE_PULL_DAYS = 14;
 /** 反応をサイトへ送る対象: 投稿日がこの日数以内の投稿(古い投稿の数字は、ほぼ動かないため) */
 const SITE_METRICS_DAYS = 30;
-const SITE_METRICS_BATCH = 100;
+/** Xの反応は、投稿IDをURLに並べて問い合わせる。URLFetchのURL上限(約2KB)を超えないよう、1回あたりの件数を絞る(IDは約19桁なので、40件で約850文字) */
+const SITE_METRICS_BATCH = 40;
 const SITE_FETCH_PARALLEL = 20;
 
 function getSiteSyncConfig_() {
@@ -3092,7 +3093,14 @@ function fetchXMetricsFor_(targets, xSettings, notes) {
     const params = { ids: group.map(function (t) { return t.externalId; }).join(','), 'tweet.fields': 'public_metrics' };
     const header = generateOAuthHeader(endpoint, 'GET', xSettings.apiKey, xSettings.apiSecret, xSettings.accessToken, xSettings.accessTokenSecret, params);
     const query = Object.keys(params).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&');
-    const response = UrlFetchApp.fetch(endpoint + '?' + query, { method: 'get', headers: { Authorization: header }, muteHttpExceptions: true });
+    let response;
+    try {
+      response = UrlFetchApp.fetch(endpoint + '?' + query, { method: 'get', headers: { Authorization: header }, muteHttpExceptions: true });
+    } catch (error) {
+      stopped = true;
+      notes.push('Xの反応を取得できませんでした(' + error.message + ')。');
+      return;
+    }
     const code = response.getResponseCode();
     if (code !== 200) {
       stopped = true;

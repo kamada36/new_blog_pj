@@ -249,6 +249,29 @@ test("pushMetricsToSite_ はThreads/Xの反応を集めてサイトへ送る", (
   assert.match(byKey["x:1001"].postedAt, /\+09:00$/);
 });
 
+test("pushMetricsToSite_ はXの投稿が多くても、問い合わせのURLをApps Scriptの上限(2KB)以内に分ける", () => {
+  const e = createEnv();
+  e.props.SITE_BASE_URL = "https://site.example";
+  e.props.SITE_QUEUE_TOKEN = "tok";
+  const today = new Date();
+  const d = formatDate(new Date(today.getTime() - 2 * 86400000), "Asia/Tokyo", "yyyy-MM-dd");
+  for (let i = 0; i < 150; i++) { const r = Array(20).fill(""); r[2] = d; r[4] = "08:10:00"; r[17] = "19" + String(1000000000000000 + i); r[19] = "p" + i; e.posts.rows.push(r); }
+  let longest = 0;
+  let calls = 0;
+  e.env.handler = (url, options) => {
+    if (url.startsWith("https://api.twitter.com/2/tweets?")) {
+      calls++;
+      longest = Math.max(longest, url.length);
+      if (url.length > 2048) throw new Error("上限を超えています: URLFetch URL の長さ");
+      return { code: 200, body: { data: [] } };
+    }
+    return { code: 404, body: "" };
+  };
+  e.run("pushMetricsToSite_()");
+  assert.ok(calls >= 4, "150件は複数回に分ける: " + calls);
+  assert.ok(longest <= 1500, "URLの長さ: " + longest);
+});
+
 test("pushMetricsToSite_ はX APIが使えない(402)ときも、Threadsだけ送り、理由を伝える", () => {
   const e = createEnv();
   e.props.SITE_BASE_URL = "https://site.example";
