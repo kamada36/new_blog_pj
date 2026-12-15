@@ -103,7 +103,8 @@ export interface SnsBatchResult {
 }
 
 /** 文面のまだ無い公開記事を、新しい順に SNS_BATCH_SIZE 件ぶん処理する。 */
-export async function generateNextBatch(excludeIds: string[]): Promise<SnsBatchResult> {
+export async function generateNextBatch(excludeIds: string[], deps: { generate?: typeof generateSnsPosts } = {}): Promise<SnsBatchResult> {
+  const generate = deps.generate ?? generateSnsPosts;
   const where = { status: "published", snsPosts: { none: {} }, id: { notIn: excludeIds } };
   const articles = await prisma.article.findMany({
     where,
@@ -116,7 +117,7 @@ export async function generateNextBatch(excludeIds: string[]): Promise<SnsBatchR
   let generated = 0;
   await mapWithConcurrency(articles, AI_CONCURRENCY, async (article) => {
     try {
-      const posts = await generateSnsPosts(toSource(article), SNS_VARIANT_NUMBERS);
+      const posts = await generate(toSource(article), SNS_VARIANT_NUMBERS);
       await prisma.snsPost.createMany({
         data: posts.map((p) => ({ articleId: article.id, variant: p.variant, mainText: p.mainText, replyBody: p.replyBody })),
         skipDuplicates: true,
@@ -213,10 +214,17 @@ export interface ScheduleResult {
  * 明日以降の空いている枠に、順番制(rotation.ts)で投稿を割り当て、時刻も決める。
  * 使い切った文面をもう一度使う分は、写しの投稿を「承認待ち・言い回しの変更前」で作る(このあと rephraseNextBatch で言い回しを変える)。
  */
-export async function scheduleApprovedPosts(options: { postsPerDay: number; days: number }): Promise<ScheduleResult> {
+export async function scheduleApprovedPosts(options: {
+  postsPerDay: number;
+  days: number;
+  /** 最初の日(明日以降)。省略すると明日 */
+  startDate?: string;
+  /** 承認前の文面にも、日付を予約する(承認待ちのまま。週次の自動作成用) */
+  reserveDrafts?: boolean;
+}): Promise<ScheduleResult> {
   const now = new Date();
   const today = jstDateKey(now);
-  const startDate = addDaysToDateKey(today, 1);
+  const startDate = options.startDate && options.startDate > today ? options.startDate : addDaysToDateKey(today, 1);
   const settings = await getSnsSettings();
   await releaseExpiredReservations(today);
 
@@ -233,6 +241,7 @@ export async function scheduleApprovedPosts(options: { postsPerDay: number; days
     days: options.days,
     postsPerDay: options.postsPerDay,
     slotCount: settings.frames.length,
+    reserveDrafts: options.reserveDrafts,
   });
 
   const assignments = plan.assignments.map((a) => ({ ...a, id: a.kind === "fresh" ? a.postId : randomUUID() }));
@@ -292,7 +301,8 @@ export interface RephraseBatchResult {
 }
 
 /** もう一度使う投稿の言い回しを、投稿日の近い順に数件ぶん変える。変えた投稿は「承認待ち」のまま。 */
-export async function rephraseNextBatch(excludeIds: string[]): Promise<RephraseBatchResult> {
+export async function rephraseNextBatch(excludeIds: string[], deps: { rephrase?: typeof rephraseSnsPost } = {}): Promise<RephraseBatchResult> {
+  const rephrase = deps.rephrase ?? rephraseSnsPost;
   const today = jstDateKey(new Date());
   const pending = await prisma.snsPost.findMany({
     where: { ...pendingRephraseWhere(today), id: { notIn: excludeIds } },
@@ -315,7 +325,7 @@ export async function rephraseNextBatch(excludeIds: string[]): Promise<RephraseB
         take: 3,
         select: { mainText: true, replyBody: true },
       });
-      const text = await rephraseSnsPost(previous[0] ?? post, previous);
+      const text = await rephrase(previous[0] ?? post, previous);
       // 生成中に手で編集された投稿は、上書きしない
       const updated = await prisma.snsPost.updateMany({
         where: { id: post.id, needsRephrase: true },
