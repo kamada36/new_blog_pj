@@ -9,11 +9,16 @@ import { formatJst, toJstInputValue } from "@/lib/instagram/schedule";
 import { parseScript } from "@/lib/instagram/script";
 import { getInstagramSettings } from "@/lib/instagram/settings";
 import { getInstagramStats, listArticleOptions, listCoverage } from "@/lib/instagram/store";
+import { listDraftsNeedingImages, getInstagramWeeklySettings } from "@/lib/instagram/weekly";
+import { addDaysToDateKey } from "@/lib/sns/schedule";
+import { targetWeekStart, weekdayOf } from "@/lib/sns/weekly";
+import { jstDateKey } from "@/lib/viewAnalytics";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { CoveragePanel } from "./CoveragePanel";
 import { GeneratePanel } from "./GeneratePanel";
 import { PostCards, type InstagramPostRow } from "./PostCards";
 import { SettingsPanel } from "./SettingsPanel";
+import { InstagramWeeklyPanel } from "./WeeklyPanel";
 
 // 台本の作成(Server Action)は、AIと画像の処理で時間がかかる。Netlifyの関数は60秒で打ち切られるため、1回の呼び出しで1件だけ作る。
 export const maxDuration = 300;
@@ -51,9 +56,11 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
   const orderBy: Prisma.InstagramPostOrderByWithRelationInput[] =
     filter === "approved" ? [{ scheduledAt: "asc" }] : filter === "posted" ? [{ postedAt: "desc" }] : [{ createdAt: "desc" }];
 
-  const [stats, settings, articleOptions, coverage, profile, total, rows] = await Promise.all([
+  const [stats, settings, weekly, needImageIds, articleOptions, coverage, profile, total, rows] = await Promise.all([
     getInstagramStats(),
     getInstagramSettings(),
+    getInstagramWeeklySettings(),
+    listDraftsNeedingImages(),
     listArticleOptions(),
     listCoverage({ q: coverageQuery, missingOnly: coverageMissingOnly, page: coveragePage, perPage: COVERAGE_PER_PAGE }),
     prisma.user.findFirst({ orderBy: { createdAt: "asc" }, select: { snsX: true, snsThreads: true } }),
@@ -81,6 +88,11 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
       },
     }),
   ]);
+
+  // 次の自動作成(日曜の朝)と、その日に作る週
+  const todayKey = jstDateKey(new Date());
+  const nextSunday = addDaysToDateKey(todayKey, (7 - weekdayOf(todayKey)) % 7);
+  const nextStart = targetWeekStart(nextSunday, weekly.weeksAhead);
 
   const siteUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000").replace(/\/+$/, "");
   const posts: InstagramPostRow[] = rows.map((row) => {
@@ -151,6 +163,17 @@ export default async function AdminInstagramPage({ searchParams }: PageProps<"/a
           weekdays={settings.weekdays}
           frameStart={settings.frame.start}
           frameEnd={settings.frame.end}
+        />
+        <InstagramWeeklyPanel
+          key={`${weekly.enabled}-${weekly.count}-${weekly.weeksAhead}`}
+          enabled={weekly.enabled}
+          count={weekly.count}
+          weeksAhead={weekly.weeksAhead}
+          weekdayCount={settings.weekdays.length}
+          nextRun={nextSunday}
+          nextStart={nextStart}
+          nextEnd={addDaysToDateKey(nextStart, 6)}
+          needImages={needImageIds.length}
         />
         <SettingsPanel initial={settings.content} profileHandles={socialsFromProfile(profile ?? {})} />
         <GeneratePanel articles={articleOptions} defaultModel={settings.content.aiModel || DEFAULT_AI_MODEL} />

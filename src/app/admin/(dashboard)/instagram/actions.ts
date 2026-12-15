@@ -9,6 +9,8 @@ import { CAPTION_GUIDE_MAX, COVER_FONTS, CTA_TEXT_LIMITS, handleFromLink } from 
 import { getModel } from "@/lib/ai/models";
 import { publishPost } from "@/lib/instagram/publish";
 import { fromJstInputValue } from "@/lib/instagram/schedule";
+import { parseScript, slideCount } from "@/lib/instagram/script";
+import { listDraftsNeedingImages, saveInstagramWeeklySettings, validateInstagramWeeklySettings } from "@/lib/instagram/weekly";
 import { connectInstagram, disconnectInstagram, saveContentSettings, saveInstagramSchedule } from "@/lib/instagram/settings";
 import {
   approvePosts,
@@ -260,4 +262,31 @@ export async function publishInstagramNowAction(id: string): Promise<ActionResul
     console.error("[instagram] 今すぐ投稿に失敗しました:", error);
     return { ok: false, error: errorMessage(error, "投稿に失敗しました。") };
   }
+}
+
+// ─── 毎週の自動作成 ─────────────────────────────────────────────────────
+
+const weeklySchema = z.object({ enabled: z.boolean(), count: z.number(), weeksAhead: z.number() });
+
+/** 毎週日曜の「投稿案の自動作成」の設定を保存する(オン・オフ、1週間の本数、何週先か)。 */
+export async function saveInstagramWeeklyAction(input: z.input<typeof weeklySchema>): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const parsed = weeklySchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "入力内容が正しくありません。" };
+  const invalid = validateInstagramWeeklySettings(parsed.data);
+  if (invalid) return { ok: false, error: invalid };
+  await saveInstagramWeeklySettings(parsed.data);
+  return { ok: true };
+}
+
+/** 画像がまだ無い承認待ちの案(と、そのスライド枚数)を返す。画面が、1件ずつ画像を描く(renderAllPages)。 */
+export async function listInstagramImageJobsAction(): Promise<ActionResult<{ jobs: { id: string; pageCount: number }[] }>> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const ids = await listDraftsNeedingImages();
+  const rows = await prisma.instagramPost.findMany({ where: { id: { in: ids } }, orderBy: { scheduledAt: "asc" }, select: { id: true, script: true } });
+  const jobs = rows.flatMap((r) => {
+    const script = parseScript(r.script);
+    return script ? [{ id: r.id, pageCount: slideCount(script) }] : [];
+  });
+  return { ok: true, jobs };
 }

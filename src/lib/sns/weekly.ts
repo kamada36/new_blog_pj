@@ -14,7 +14,7 @@ import type { rephraseSnsPost, generateSnsPosts } from "./generate";
 const SETTING_ID = "default";
 export const WEEKLY_LIMITS = { postsPerDay: { min: 1, max: 10 }, weeksAhead: { min: 1, max: 4 } } as const;
 /** 1回の実行で、AIの処理に使う時間の上限(バックグラウンド関数は最大15分。取り込みなど他の処理の分を残す) */
-const DEFAULT_BUDGET_MS = 8 * 60 * 1000;
+const DEFAULT_BUDGET_MS = 5 * 60 * 1000;
 
 export interface WeeklySettings {
   enabled: boolean;
