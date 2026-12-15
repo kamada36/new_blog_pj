@@ -262,7 +262,7 @@ test("pushMetricsToSite_ はXの投稿が多くても、問い合わせのURLを
   for (let i = 0; i < 150; i++) { const r = Array(20).fill(""); r[2] = d; r[4] = "08:10:00"; r[17] = "19" + String(1000000000000000 + i); r[19] = "p" + i; e.posts.rows.push(r); }
   let longest = 0;
   let calls = 0;
-  e.env.handler = (url, options) => {
+  e.env.handler = (url) => {
     if (url.startsWith("https://api.twitter.com/2/tweets?")) {
       calls++;
       longest = Math.max(longest, url.length);

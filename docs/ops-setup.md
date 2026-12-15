@@ -63,6 +63,10 @@
 - Discordでは `/ask`(質問のみ)・`/mode`・承認ボタンが使えます([docs/discord-setup.md](discord-setup.md))。
 - 使うモデルは `OPS_ASSISTANT_MODEL`(なければ最適化と同じ `OPS_OPTIMIZE_MODEL`、さらになければ既定)で変えられます。
 
+## SNS投稿案の週次の自動作成
+
+毎週日曜の朝に、数週間先の投稿案を承認待ちで自動作成します(承認は人が行います)。仕組み・設定は [docs/sns-weekly.md](sns-weekly.md) を参照してください。
+
 ## 動作確認(開発者向け)
 
 Googleの代わりに偽の応答を使い、DBへの保存・再取り込み・片方だけ失敗したときの扱い・ページ送り・1日1回の起動制御を確かめるスクリプトがあります。**使い捨てのローカルDBでだけ**実行してください(localhost以外のDBなら実行を拒否します)。
@@ -74,6 +78,7 @@ DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-collect.
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-discord.ts   # Discord連携(署名・コマンド・通知の重複防止など)
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-social.ts    # Instagramのインサイト・/api/sns-metrics・SNS集計
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-optimize.ts   # タイトル・メタの最適化(候補・案・評価・自動の取り消し)
+DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-sns-weekly.ts       # SNS投稿案の週次の自動作成
 DATABASE_URL=<URL> npx tsx --conditions=react-server scripts/verify-ops-assistant.ts   # 運用アシスタント(質問・提案の検証・実行・承認ボタン)
 node scripts/verify-gas-site-sync.mjs                                                 # GASのサイト連携(DB不要)
 ```

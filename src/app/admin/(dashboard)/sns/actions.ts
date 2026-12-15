@@ -31,6 +31,7 @@ import {
   type SnsBatchResult,
   type StatusChangeResult,
 } from "@/lib/sns/store";
+import { saveWeeklySettings, validateWeeklySettings } from "@/lib/sns/weekly";
 import { jstDateKey } from "@/lib/viewAnalytics";
 
 type ActionResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -202,4 +203,21 @@ export async function rephraseSnsBatchAction(input: { excludeIds: string[] }): P
 export async function clearSnsScheduleAction(): Promise<ActionResult<{ count: number }>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   return { ok: true, count: await clearUpcomingSchedule() };
+}
+
+const weeklySchema = z.object({
+  enabled: z.boolean(),
+  postsPerDay: z.number(),
+  weeksAhead: z.number(),
+});
+
+/** 毎週日曜の「投稿案の自動作成」の設定を保存する(オン・オフ、1日の投稿数、何週先か)。 */
+export async function saveWeeklyAutoAction(input: z.input<typeof weeklySchema>): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const parsed = weeklySchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "入力内容が正しくありません。" };
+  const invalid = validateWeeklySettings(parsed.data);
+  if (invalid) return { ok: false, error: invalid };
+  await saveWeeklySettings(parsed.data);
+  return { ok: true };
 }
