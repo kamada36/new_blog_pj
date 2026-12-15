@@ -7,6 +7,7 @@ import { runOptimizeStep, type OptimizeSummary } from "./optimize/run";
 import { buildArticleIndex } from "./paths";
 import { collectInstagram } from "./social/instagram";
 import { runWeeklyPlan, type WeeklySummary } from "@/lib/sns/weekly";
+import { runInstagramWeekly, type InstagramWeeklySummary } from "@/lib/instagram/weekly";
 import { fetchGa4Daily, fetchGscDaily, type SourceStatus } from "./sources";
 import { upsertGa4Pages, upsertGa4Traffic, upsertGscPages, upsertGscQueries } from "./store";
 
@@ -42,6 +43,8 @@ export interface CollectResult {
   optimize?: OptimizeSummary;
   /** SNS投稿案の週次の自動作成(日曜に、設定がオンのときだけ) */
   sns?: WeeklySummary;
+  /** Instagram投稿案の週次の自動作成(日曜に、設定がオンのときだけ) */
+  instagramWeekly?: InstagramWeeklySummary;
 }
 
 export class RunAlreadyActiveError extends Error {
@@ -140,10 +143,15 @@ export async function executeCollectRun(runId: string, options: { signal?: Abort
     const sns = await runWeeklyPlan({ heartbeat }).catch(
       (error): WeeklySummary => ({ status: "error", reason: `SNS投稿案の自動作成に失敗しました(${error instanceof Error ? error.message : String(error)})。`, start: "", end: "", generatedArticles: 0, scheduled: 0, reused: 0, rephrased: 0, emptySlots: 0, awaitingApproval: 0, waiting: [], errors: [] })
     );
+    // Instagram投稿案の週次の自動作成(日曜で、設定がオンのときだけ動く)
+    await heartbeat();
+    const instagramWeekly = await runInstagramWeekly({ heartbeat }).catch(
+      (error): InstagramWeeklySummary => ({ status: "error", reason: `Instagram投稿案の自動作成に失敗しました(${error instanceof Error ? error.message : String(error)})。`, start: "", end: "", created: 0, reservedExisting: 0, awaitingApproval: 0, needImages: 0, errors: [] })
+    );
     // 本番のバックグラウンド関数で記事を変更したときは、公開ページのキャッシュの更新を依頼する(それ以外では何もしない)
     await notifyRevalidation((process.env.DEPLOY_URL || process.env.URL || "").replace(/\/+$/, "") || undefined);
 
-    const result: CollectResult = { gsc, ga4, instagram, optimize, ...(sns ? { sns } : {}) };
+    const result: CollectResult = { gsc, ga4, instagram, optimize, ...(sns ? { sns } : {}), ...(instagramWeekly ? { instagramWeekly } : {}) };
     // 設定済みのデータ源がすべて失敗したときだけ「失敗」。未設定(スキップ)や0件は、失敗にしない
     const statuses = [gsc.status, ga4.status, instagram.status];
     const failed = statuses.includes("error") && !statuses.includes("ok");

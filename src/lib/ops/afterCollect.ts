@@ -5,7 +5,7 @@ import { sendAlertOnce, sendWeeklyReportIfDue } from "./discord/notify";
 import type { CollectResult } from "./collect";
 import { sendApprovalRequests } from "./discord/approval";
 import { clip } from "./discord/messages";
-import { sendSnsReminderIfDue, sendSnsWeeklyResult } from "./discord/snsWeekly";
+import { sendInstagramReminderIfDue, sendInstagramWeeklyResult, sendSnsReminderIfDue, sendSnsWeeklyResult } from "./discord/snsWeekly";
 
 // 取り込みが終わったあとの通知。Discordが未設定なら、何もしない(DBも触らない)。
 //   - 取り込み自体の失敗、片方のデータ源(Search Console / GA4)だけの失敗 → アラート(同じ内容は1日1通まで)
@@ -59,6 +59,8 @@ export async function notifyAfterCollect(runId: string, now: Date = new Date()):
   // SNS投稿案: 日曜の自動作成の結果と、金曜の承認のリマインド
   if (result?.sns) await sendSnsWeeklyResult(result.sns, config, today);
   await sendSnsReminderIfDue(now, config);
+  if (result?.instagramWeekly) await sendInstagramWeeklyResult(result.instagramWeekly, config, today);
+  await sendInstagramReminderIfDue(now, config);
 
   const latest = (await prisma.opsMetricDaily.aggregate({ _max: { date: true } }))._max.date;
   if (latest && latest < addDays(today, -STALE_DAYS)) {

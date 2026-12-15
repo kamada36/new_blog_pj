@@ -225,7 +225,12 @@ export async function renderFinish(postId: string): Promise<void> {
  * 記事から台本を作って、「承認待ち」の投稿として保存する(画像は、このあと別の呼び出しで描く)。
  * AIの処理だけで数十秒かかることがあるため、画像づくりとは、別の呼び出しにしている。
  */
-export async function createDraftScript(articleId: string, variant: number, modelId?: string): Promise<{ id: string; pageCount: number }> {
+export async function createDraftScript(
+  articleId: string,
+  variant: number,
+  modelId?: string,
+  deps: { generate?: typeof generateInstagramScript } = {}
+): Promise<{ id: string; pageCount: number }> {
   const article = await prisma.article.findUnique({ where: { id: articleId }, select: { id: true, status: true, ...SOURCE_SELECT } });
   if (!article) throw new Error("記事が見つかりませんでした。");
   if (article.status !== "published") throw new Error("公開中の記事だけが対象です。");
@@ -236,7 +241,7 @@ export async function createDraftScript(articleId: string, variant: number, mode
 
   const settings = await loadContentSettings();
   const model = chooseModel(modelId, settings);
-  const script = await generateInstagramScript(toSource(article), variant, model);
+  const script = await (deps.generate ?? generateInstagramScript)(toSource(article), variant, model);
   const post = await prisma.instagramPost.create({
     data: { articleId, variant, script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, article.title, settings.captionGuide), aiModel: model },
     select: { id: true },
@@ -258,7 +263,7 @@ export async function regenerateScript(postId: string, modelId?: string): Promis
   const script = await generateInstagramScript(toSource(post.article), post.variant, model);
   await prisma.instagramPost.update({
     where: { id: postId },
-    data: { script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, post.article.title, settings.captionGuide), aiModel: model, status: "draft", errorMessage: null, scheduledAt: null, creationId: null },
+    data: { script: script as unknown as Prisma.InputJsonValue, caption: buildCaption(script, post.article.title, settings.captionGuide), aiModel: model, status: "draft", errorMessage: null, ...(post.status === "draft" ? {} : { scheduledAt: null }), creationId: null },
   });
   return { pageCount: slideCount(script) };
 }
@@ -308,11 +313,18 @@ async function takenTimes(excludeIds: string[]): Promise<Date[]> {
   const rows = await prisma.instagramPost.findMany({
     where: {
       id: { notIn: excludeIds },
-      OR: [{ status: { in: ["approved", "publishing"] }, scheduledAt: { not: null } }, { status: "posted", postedAt: { gte: since } }],
+      OR: [{ status: { in: ["approved", "publishing", "draft"] }, scheduledAt: { not: null } }, { status: "posted", postedAt: { gte: since } }],
     },
     select: { scheduledAt: true, postedAt: true, status: true },
   });
   return rows.flatMap((r) => (r.status === "posted" ? (r.postedAt ? [r.postedAt] : []) : r.scheduledAt ? [r.scheduledAt] : []));
+}
+
+/** 予約済みの投稿日時を使うには、これだけ先であること(承認してすぐ投稿されないように) */
+const RESERVED_MIN_LEAD_MS = 10 * 60 * 1000;
+/** 日本時間の日付キー(同じ日かどうかの比較用) */
+function jstDayKey(date: Date): string {
+  return new Date(date.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 /** 承認する。連携済みで、画像が最新の投稿だけが対象。投稿日時は、設定の曜日・時間帯から、空いている日を順に自動で割り当てる。 */
@@ -326,7 +338,7 @@ export async function approvePosts(ids: string[]): Promise<ApproveResult> {
   const posts = await prisma.instagramPost.findMany({
     where: { id: { in: ids } },
     orderBy: { createdAt: "asc" },
-    select: { id: true, status: true, script: true, slideUrls: true, renderHash: true, caption: true, article: { select: { author: AUTHOR_SELECT } } },
+    select: { id: true, status: true, script: true, slideUrls: true, renderHash: true, caption: true, scheduledAt: true, article: { select: { author: AUTHOR_SELECT } } },
   });
 
   const rejected: ApproveResult["rejected"] = [];
@@ -341,18 +353,38 @@ export async function approvePosts(ids: string[]): Promise<ApproveResult> {
   }
   if (ok.length === 0) return { approved: 0, rejected };
 
-  const slots = pickNextSlots({ weekdays: settings.weekdays, frame: settings.frame, taken: await takenTimes(ok), now: new Date() }, ok.length);
-  if (slots.length < ok.length) {
-    for (const id of ok.slice(slots.length)) rejected.push({ id, reason: "投稿できる日が見つかりませんでした(設定の曜日・時間帯を確認してください)。" });
+  // 週次の自動作成で、投稿日を予約済み(承認待ちのまま)の投稿は、その日時を使う。まだ先の日時で、他の予定と日が重ならないものだけ
+  const now = new Date();
+  const reserved = new Map(posts.filter((p) => ok.includes(p.id) && p.scheduledAt && p.scheduledAt.getTime() > now.getTime() + RESERVED_MIN_LEAD_MS).map((p) => [p.id, p.scheduledAt as Date]));
+  const taken = await takenTimes(ok);
+  const keepDays = new Set<string>();
+  const keep: string[] = [];
+  for (const id of ok) {
+    const at = reserved.get(id);
+    if (!at) continue;
+    const day = jstDayKey(at);
+    const clash = taken.some((t) => jstDayKey(t) === day) || keepDays.has(day);
+    if (!clash) {
+      keep.push(id);
+      keepDays.add(day);
+    }
   }
-  const assigned = ok.slice(0, slots.length);
+  const needSlots = ok.filter((id) => !keep.includes(id));
+  const slots = pickNextSlots(
+    { weekdays: settings.weekdays, frame: settings.frame, taken: [...taken, ...keep.map((id) => reserved.get(id) as Date)], now },
+    needSlots.length
+  );
+  if (slots.length < needSlots.length) {
+    for (const id of needSlots.slice(slots.length)) rejected.push({ id, reason: "投稿できる日が見つかりませんでした(設定の曜日・時間帯を確認してください)。" });
+  }
+  const updates: { id: string; at: Date }[] = [...keep.map((id) => ({ id, at: reserved.get(id) as Date })), ...needSlots.slice(0, slots.length).map((id, i) => ({ id, at: slots[i] }))];
   await prisma.$transaction(
-    assigned.map((id, i) =>
-      prisma.instagramPost.update({ where: { id }, data: { status: "approved", scheduledAt: slots[i], errorMessage: null, attempts: 0 } })
+    updates.map(({ id, at }) =>
+      prisma.instagramPost.update({ where: { id }, data: { status: "approved", scheduledAt: at, errorMessage: null, attempts: 0 } })
     ),
     { timeout: 20_000 }
   );
-  return { approved: assigned.length, rejected };
+  return { approved: updates.length, rejected };
 }
 
 /** 承認を取り消して、承認待ちに戻す(投稿予定も外す)。 */
