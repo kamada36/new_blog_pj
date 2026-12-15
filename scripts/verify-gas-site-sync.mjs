@@ -230,6 +230,8 @@ test("pushMetricsToSite_ はThreads/Xの反応を集めてサイトへ送る", (
   seedPostedRows(e);
   let sent = null;
   e.env.handler = (url, options) => {
+    if (url.includes("/threads_insights?metric=followers_count")) return { code: 200, body: { data: [{ name: "followers_count", total_value: { value: 321 } }] } };
+    if (url.startsWith("https://api.twitter.com/2/users/me")) { assert.match(options.headers.Authorization, /^OAuth /); return { code: 200, body: { data: { public_metrics: { followers_count: 654 } } } }; }
     if (url.startsWith("https://graph.threads.net/")) return { code: 200, body: { data: [{ name: "views", values: [{ value: 90 }] }, { name: "likes", values: [{ value: 5 }] }] } };
     if (url.startsWith("https://api.twitter.com/2/tweets?")) {
       assert.match(options.headers.Authorization, /^OAuth /);
@@ -241,12 +243,37 @@ test("pushMetricsToSite_ はThreads/Xの反応を集めてサイトへ送る", (
   };
   const message = e.run("pushMetricsToSite_()");
   assert.match(message, /3 件の反応を送りました/);
+  assert.match(message, /フォロワー数: Threads 321、X 654/);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.accounts)), [{ platform: "threads", followers: 321 }, { platform: "x", followers: 654 }]);
   const byKey = Object.fromEntries(sent.posts.map((p) => [`${p.platform}:${p.externalId}`, p]));
   assert.equal(byKey["threads:t-1"].siteId, "p1"); assert.equal(byKey["threads:t-1"].metrics.views, 90);
   assert.equal(byKey["threads:t-2"].siteId, "p1_r");
   assert.equal(byKey["x:1001"].metrics.views, 400);
   assert.ok(!byKey["x:1002"], "Xの応答に無い投稿は送らない");
   assert.match(byKey["x:1001"].postedAt, /\+09:00$/);
+});
+
+test("pushMetricsToSite_ はXの投稿が多くても、問い合わせのURLをApps Scriptの上限(2KB)以内に分ける", () => {
+  const e = createEnv();
+  e.props.SITE_BASE_URL = "https://site.example";
+  e.props.SITE_QUEUE_TOKEN = "tok";
+  const today = new Date();
+  const d = formatDate(new Date(today.getTime() - 2 * 86400000), "Asia/Tokyo", "yyyy-MM-dd");
+  for (let i = 0; i < 150; i++) { const r = Array(20).fill(""); r[2] = d; r[4] = "08:10:00"; r[17] = "19" + String(1000000000000000 + i); r[19] = "p" + i; e.posts.rows.push(r); }
+  let longest = 0;
+  let calls = 0;
+  e.env.handler = (url, options) => {
+    if (url.startsWith("https://api.twitter.com/2/tweets?")) {
+      calls++;
+      longest = Math.max(longest, url.length);
+      if (url.length > 2048) throw new Error("上限を超えています: URLFetch URL の長さ");
+      return { code: 200, body: { data: [] } };
+    }
+    return { code: 404, body: "" };
+  };
+  e.run("pushMetricsToSite_()");
+  assert.ok(calls >= 4, "150件は複数回に分ける: " + calls);
+  assert.ok(longest <= 1500, "URLの長さ: " + longest);
 });
 
 test("pushMetricsToSite_ はX APIが使えない(402)ときも、Threadsだけ送り、理由を伝える", () => {
@@ -281,7 +308,7 @@ test("対象が無いときは、送信せずに説明する", () => {
   e.props.SITE_BASE_URL = "https://site.example";
   e.props.SITE_QUEUE_TOKEN = "tok";
   assert.match(e.run("pushMetricsToSite_()"), /対象の投稿/);
-  assert.equal(e.fetchLog.length, 0);
+  assert.ok(!e.fetchLog.some((f) => String(f.url || f).includes("/api/sns-metrics/")), "送るものが無いときは、サイトへ送らない");
 });
 
 // 5. 毎日の実行

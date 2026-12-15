@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { jstTodayKey } from "../dates";
-import { upsertSocialMetrics, type SocialMetricRow } from "./store";
+import { upsertAccountDaily, upsertSocialMetrics, type SocialMetricRow } from "./store";
 
 // スプレッドシート側のGASが、X・Threadsの投稿ごとの反応を送ってくる口(POST /api/sns-metrics/)の処理。
 // GASは、自分が投稿したときに記録した投稿ID(X_Post_ID・Threads_Post_ID)と、サイトの投稿ID(T列のサイトID)の対応を持っている。
@@ -11,6 +11,11 @@ const MAX_POSTS = 300;
 const count = z.number().int().min(0).max(2_000_000_000).optional();
 
 export const metricsPayloadSchema = z.object({
+  /** アカウントのフォロワー数(X・Threads)。投稿が無くても送れる */
+  accounts: z
+    .array(z.object({ platform: z.enum(["x", "threads"]), followers: z.number().int().min(0).max(2_000_000_000) }))
+    .max(10)
+    .optional(),
   posts: z
     .array(
       z.object({
@@ -32,7 +37,8 @@ export const metricsPayloadSchema = z.object({
         }),
       })
     )
-    .max(MAX_POSTS),
+    .max(MAX_POSTS)
+    .default([]),
 });
 
 export type MetricsPayload = z.infer<typeof metricsPayloadSchema>;
@@ -41,6 +47,8 @@ export interface IngestResult {
   accepted: number;
   /** サイトの投稿に対応しなかった件数(手で入れた投稿や、削除された投稿) */
   unknown: number;
+  /** 保存したフォロワー数の件数(送られたときだけ) */
+  accounts?: number;
 }
 
 /** サイトIDから、(SnsPostのid, 返信か)を取り出す。 */
@@ -89,5 +97,11 @@ export async function ingestSocialMetrics(payload: MetricsPayload, now: Date = n
     });
   }
   const accepted = await upsertSocialMetrics([...merged.values()]);
+  if (payload.accounts && payload.accounts.length > 0) {
+    // 同じプラットフォームが複数あれば、後のものを使う
+    const byPlatform = new Map(payload.accounts.map((a) => [a.platform, a.followers]));
+    const accounts = await upsertAccountDaily([...byPlatform].map(([platform, followers]) => ({ platform, date, followers })));
+    return { accepted, unknown, accounts };
+  }
   return { accepted, unknown };
 }

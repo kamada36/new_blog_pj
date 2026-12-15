@@ -2879,7 +2879,8 @@ const SITE_PROP_TOKEN = 'SITE_QUEUE_TOKEN';
 const SITE_PULL_DAYS = 14;
 /** 反応をサイトへ送る対象: 投稿日がこの日数以内の投稿(古い投稿の数字は、ほぼ動かないため) */
 const SITE_METRICS_DAYS = 30;
-const SITE_METRICS_BATCH = 100;
+/** Xの反応は、投稿IDをURLに並べて問い合わせる。URLFetchのURL上限(約2KB)を超えないよう、1回あたりの件数を絞る(IDは約19桁なので、40件で約850文字) */
+const SITE_METRICS_BATCH = 40;
 const SITE_FETCH_PARALLEL = 20;
 
 function getSiteSyncConfig_() {
@@ -3043,6 +3044,46 @@ function parseXPublicMetrics_(publicMetrics) {
   return metrics;
 }
 
+/** Threadsのフォロワー数(アカウントのインサイト)。取れなければ null を返し、理由を notes に残す。 */
+function fetchThreadsFollowers_(threadsSettings, notes) {
+  if (!threadsSettings.userId || !threadsSettings.accessToken) return null;
+  try {
+    const response = UrlFetchApp.fetch('https://graph.threads.net/v1.0/' + encodeURIComponent(threadsSettings.userId) + '/threads_insights?metric=followers_count', {
+      method: 'get',
+      headers: { Authorization: 'Bearer ' + threadsSettings.accessToken },
+      muteHttpExceptions: true
+    });
+    if (response.getResponseCode() !== 200) { notes.push('Threadsのフォロワー数を取得できませんでした(HTTP ' + response.getResponseCode() + ')。'); return null; }
+    const json = JSON.parse(response.getContentText());
+    const entry = (json.data || []).filter(function (e) { return e.name === 'followers_count'; })[0];
+    const value = entry && entry.total_value ? entry.total_value.value : (entry && entry.values && entry.values[0] ? entry.values[0].value : null);
+    if (typeof value !== 'number') { notes.push('Threadsのフォロワー数が応答に含まれていませんでした。'); return null; }
+    return value;
+  } catch (error) {
+    notes.push('Threadsのフォロワー数を取得できませんでした(' + error.message + ')。');
+    return null;
+  }
+}
+
+/** Xのフォロワー数(自分のアカウントの public_metrics)。取れなければ null を返し、理由を notes に残す。 */
+function fetchXFollowers_(xSettings, notes) {
+  if (!xSettings.apiKey || !xSettings.apiSecret || !xSettings.accessToken || !xSettings.accessTokenSecret) return null;
+  try {
+    const endpoint = 'https://api.twitter.com/2/users/me';
+    const params = { 'user.fields': 'public_metrics' };
+    const header = generateOAuthHeader(endpoint, 'GET', xSettings.apiKey, xSettings.apiSecret, xSettings.accessToken, xSettings.accessTokenSecret, params);
+    const response = UrlFetchApp.fetch(endpoint + '?user.fields=public_metrics', { method: 'get', headers: { Authorization: header }, muteHttpExceptions: true });
+    if (response.getResponseCode() !== 200) { notes.push('Xのフォロワー数を取得できませんでした(HTTP ' + response.getResponseCode() + ')。'); return null; }
+    const json = JSON.parse(response.getContentText());
+    const value = json.data && json.data.public_metrics ? json.data.public_metrics.followers_count : null;
+    if (typeof value !== 'number') { notes.push('Xのフォロワー数が応答に含まれていませんでした。'); return null; }
+    return value;
+  } catch (error) {
+    notes.push('Xのフォロワー数を取得できませんでした(' + error.message + ')。');
+    return null;
+  }
+}
+
 function chunk_(items, size) {
   const result = [];
   for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size));
@@ -3092,7 +3133,14 @@ function fetchXMetricsFor_(targets, xSettings, notes) {
     const params = { ids: group.map(function (t) { return t.externalId; }).join(','), 'tweet.fields': 'public_metrics' };
     const header = generateOAuthHeader(endpoint, 'GET', xSettings.apiKey, xSettings.apiSecret, xSettings.accessToken, xSettings.accessTokenSecret, params);
     const query = Object.keys(params).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&');
-    const response = UrlFetchApp.fetch(endpoint + '?' + query, { method: 'get', headers: { Authorization: header }, muteHttpExceptions: true });
+    let response;
+    try {
+      response = UrlFetchApp.fetch(endpoint + '?' + query, { method: 'get', headers: { Authorization: header }, muteHttpExceptions: true });
+    } catch (error) {
+      stopped = true;
+      notes.push('Xの反応を取得できませんでした(' + error.message + ')。');
+      return;
+    }
     const code = response.getResponseCode();
     if (code !== 200) {
       stopped = true;
@@ -3124,21 +3172,35 @@ function pushMetricsToSite_() {
   if (!postsSheet || !settingsSheet) throw new Error('「' + SHEET_NAME_POSTS + '」または「' + SHEET_NAME_SETTINGS + '」のシートが見つかりません。');
 
   const targets = collectMetricTargets_(postsSheet.getDataRange().getValues(), addDaysKey_(-SITE_METRICS_DAYS));
-  if (targets.length === 0) return '送る対象の投稿(サイトから取り込んだ、投稿済みの投稿)はありませんでした。';
 
   const notes = [];
-  const posts = fetchThreadsMetricsFor_(targets.filter(function (t) { return t.platform === 'threads'; }), getThreadsApiSettings(settingsSheet), notes)
-    .concat(fetchXMetricsFor_(targets.filter(function (t) { return t.platform === 'x'; }), getXApiSettings(settingsSheet), notes));
-  if (posts.length === 0) return ['送れる反応のデータがありませんでした。'].concat(notes).join('\n');
+  const threadsSettings = getThreadsApiSettings(settingsSheet);
+  const xSettings = getXApiSettings(settingsSheet);
+  const posts = fetchThreadsMetricsFor_(targets.filter(function (t) { return t.platform === 'threads'; }), threadsSettings, notes)
+    .concat(fetchXMetricsFor_(targets.filter(function (t) { return t.platform === 'x'; }), xSettings, notes));
+  // フォロワー数は、送る投稿が無くても送る
+  const accounts = [];
+  const threadsFollowers = fetchThreadsFollowers_(threadsSettings, notes);
+  if (threadsFollowers !== null) accounts.push({ platform: 'threads', followers: threadsFollowers });
+  const xFollowers = fetchXFollowers_(xSettings, notes);
+  if (xFollowers !== null) accounts.push({ platform: 'x', followers: xFollowers });
+  if (posts.length === 0 && accounts.length === 0) {
+    return [targets.length === 0 ? '送る対象の投稿(サイトから取り込んだ、投稿済みの投稿)はありませんでした。' : '送れる反応のデータがありませんでした。'].concat(notes).join('\n');
+  }
 
   let accepted = 0;
   let unknown = 0;
-  chunk_(posts, 200).forEach(function (batch) {
+  let accountsSaved = 0;
+  // フォロワー数は、最初の1回に添える(投稿が無いときも、その1回だけ送る)
+  const batches = posts.length > 0 ? chunk_(posts, 200) : [[]];
+  batches.forEach(function (batch, batchIndex) {
+    const body = { posts: batch };
+    if (batchIndex === 0 && accounts.length > 0) body.accounts = accounts;
     const response = UrlFetchApp.fetch(config.baseUrl + '/api/sns-metrics/', {
       method: 'post',
       contentType: 'application/json',
       headers: { Authorization: 'Bearer ' + config.token },
-      payload: JSON.stringify({ posts: batch }),
+      payload: JSON.stringify(body),
       muteHttpExceptions: true
     });
     const code = response.getResponseCode();
@@ -3147,8 +3209,10 @@ function pushMetricsToSite_() {
     const result = JSON.parse(response.getContentText());
     accepted += result.accepted || 0;
     unknown += result.unknown || 0;
+    accountsSaved += result.accounts || 0;
   });
-  return ['サイトへ ' + accepted + ' 件の反応を送りました' + (unknown > 0 ? '(サイトに対応する投稿が無い ' + unknown + ' 件は除く)' : '') + '。'].concat(notes).join('\n');
+  const followerText = accounts.length > 0 ? ' フォロワー数: ' + accounts.map(function (a) { return (a.platform === 'x' ? 'X ' : 'Threads ') + a.followers; }).join('、') + '。' : '';
+  return ['サイトへ ' + accepted + ' 件の反応を送りました' + (unknown > 0 ? '(サイトに対応する投稿が無い ' + unknown + ' 件は除く)' : '') + '。' + followerText].concat(notes).join('\n');
 }
 
 /** メニュー用: 反応を送った結果を画面に表示する。 */

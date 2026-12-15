@@ -137,6 +137,16 @@ async function main() {
   const ok = await send(payload, "tok");
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), { accepted: 4, unknown: 1 });
+
+  // フォロワー数(X・Threads): 投稿が無くても保存できる。同じ日は上書き
+  const withAccounts = await send({ posts: [], accounts: [{ platform: "threads", followers: 321 }, { platform: "x", followers: 654 }] }, "tok");
+  assert.equal(withAccounts.status, 200);
+  assert.deepEqual(await withAccounts.json(), { accepted: 0, unknown: 0, accounts: 2 });
+  await send({ accounts: [{ platform: "x", followers: 700 }] }, "tok");
+  const followerRows = await prisma.opsAccountDaily.findMany({ where: { platform: { in: ["x", "threads"] } }, orderBy: { platform: "asc" } });
+  assert.deepEqual(followerRows.map((r) => [r.platform, r.followers]), [["threads", 321], ["x", 700]]);
+  assert.equal((await send({ accounts: [{ platform: "instagram", followers: 1 }] }, "tok")).status, 400, "Instagramのフォロワーは受け付けない(サイトが直接取る)");
+  await prisma.opsAccountDaily.deleteMany({ where: { platform: { in: ["x", "threads"] } } }); // 後の集計の確認に影響しないよう片づける
   const rows = await prisma.opsSocialMetricDaily.findMany({ orderBy: [{ platform: "asc" }, { externalId: "asc" }] });
   assert.equal(rows.length, 4);
   const th1 = rows.find((r) => r.externalId === "th-1")!;
