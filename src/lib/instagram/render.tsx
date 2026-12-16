@@ -128,6 +128,53 @@ function splitPhrases(text: string): string[] {
 }
 
 /**
+ * 文節を、行の長さがそろうように、行に分ける(最少の行数のまま、いちばん長い行をなるべく短くする)。
+ * 「SaaSの死の / 正体」のように、最後の行が数文字だけになるのを防ぐ。1つの文節が幅を超えるときは null(通常の折り返しにする)。
+ */
+function balancedRows(phrases: string[], size: number, width: number): string[][] | null {
+  const w = phrases.map((phrase) => textWidth(phrase, size));
+  if (w.some((x) => x > width)) return null;
+  // 最少の行数(行に入らなくなったら次の行へ)
+  let n = 1;
+  let used = 0;
+  for (const x of w) {
+    if (used > 0 && used + x > width) {
+      n++;
+      used = 0;
+    }
+    used += x;
+  }
+  const prefix = [0];
+  for (const x of w) prefix.push(prefix[prefix.length - 1] + x);
+  const rowWidth = (from: number, to: number) => prefix[to] - prefix[from];
+  // best[k][i]: 先頭の i 個の文節を k 行に分けたときの、各行の幅の2乗の合計の最小値(合計が一定なら、そろうほど小さい)
+  const best: number[][] = Array.from({ length: n + 1 }, () => Array(phrases.length + 1).fill(Infinity));
+  const cut: number[][] = Array.from({ length: n + 1 }, () => Array(phrases.length + 1).fill(0));
+  best[0][0] = 0;
+  for (let k = 1; k <= n; k++) {
+    for (let i = k; i <= phrases.length; i++) {
+      for (let j = k - 1; j < i; j++) {
+        const width_ = rowWidth(j, i);
+        if (width_ > width || best[k - 1][j] === Infinity) continue;
+        const cost = best[k - 1][j] + width_ * width_;
+        if (cost < best[k][i]) {
+          best[k][i] = cost;
+          cut[k][i] = j;
+        }
+      }
+    }
+  }
+  if (best[n][phrases.length] === Infinity) return null;
+  const rows: string[][] = [];
+  for (let k = n, i = phrases.length; k >= 1; k--) {
+    const j = cut[k][i];
+    rows.unshift(phrases.slice(j, i));
+    i = j;
+  }
+  return rows;
+}
+
+/**
  * 文字を、文節(BudouX)のまとまりごとに折り返して描く。satoriは文字の途中でも折り返すため、「IT転|職」のような不自然な改行を防ぐ。
  * highlight を渡すと、文字の下に蛍光ペン風の帯を引く(折り返した行ごとに引かれる)。
  */
@@ -142,6 +189,7 @@ function Phrases({
   highlight,
   center,
   mark,
+  balanceWidth,
 }: {
   text: string;
   fontSize: number;
@@ -156,36 +204,54 @@ function Phrases({
   center?: boolean;
   /** 文字の中の一部分(text に含まれる言葉)を、色と蛍光ペン風の帯で目立たせる */
   mark?: { text?: string; color: string; band: string };
+  /** 指定すると、折り返しの幅(文字の大きさに合わせた見積もり、px)に収まる範囲で、行の長さをそろえて分ける */
+  balanceWidth?: number;
 }) {
-  // mark の部分を境に3つに分けて、それぞれ文節に分ける(強調の部分の途中でも、文節の区切りで折り返せる)
+  // 文節は、文全体で区切る(強調の部分を境に分けると、「死の|正体」が「死|の|正体」になり、「の」だけが行末に残る)。
+  // 強調は、文節の中の、その範囲の文字だけに色をつける。
   const at = mark?.text ? text.indexOf(mark.text) : -1;
-  const segments =
-    mark && mark.text && at >= 0
-      ? [
-          { text: text.slice(0, at), marked: false },
-          { text: mark.text, marked: true },
-          { text: text.slice(at + mark.text.length), marked: false },
-        ]
-      : [{ text, marked: false }];
-  const phrases = segments.flatMap((s) => (s.text ? splitPhrases(s.text).map((phrase) => ({ phrase, marked: s.marked })) : []));
-  const body = (
-    <div style={{ display: "flex", flex: 1, flexWrap: "wrap", justifyContent: center ? "center" : "flex-start", fontSize, fontWeight: weight, lineHeight, color, ...(family ? { fontFamily: family } : {}) }}>
-      {phrases.map(({ phrase, marked }, i) => (
-        <span
-          key={i}
-          style={{
-            display: "flex",
-            ...(marked && mark
-              ? { color: mark.color, background: `linear-gradient(transparent 70%, ${mark.band} 70%)` }
-              : highlight
-                ? { background: `linear-gradient(transparent ${highlight}%, ${COLOR.accentSoft} ${highlight}%)` }
-                : {}),
-          }}
-        >
-          {phrase}
+  const markRange = mark && mark.text && at >= 0 ? { from: at, to: at + mark.text.length } : null;
+  const split = splitPhrases(text);
+  const phrases = split.map((phrase, i) => {
+    const start = split.slice(0, i).reduce((sum, x) => sum + x.length, 0);
+    const end = start + phrase.length;
+    if (!markRange || markRange.to <= start || markRange.from >= end) return { phrase, pieces: [{ text: phrase, marked: false }] };
+    const from = Math.max(markRange.from, start) - start;
+    const to = Math.min(markRange.to, end) - start;
+    return {
+      phrase,
+      pieces: [
+        { text: phrase.slice(0, from), marked: false },
+        { text: phrase.slice(from, to), marked: true },
+        { text: phrase.slice(to), marked: false },
+      ].filter((piece) => piece.text),
+    };
+  });
+  const renderPhrase = ({ pieces }: (typeof phrases)[number], i: number) => (
+    <span key={i} style={{ display: "flex", ...(highlight ? { background: `linear-gradient(transparent ${highlight}%, ${COLOR.accentSoft} ${highlight}%)` } : {}) }}>
+      {pieces.map((piece, j) => (
+        <span key={j} style={piece.marked && mark ? { display: "flex", color: mark.color, background: `linear-gradient(transparent 70%, ${mark.band} 70%)` } : { display: "flex" }}>
+          {piece.text}
         </span>
       ))}
+    </span>
+  );
+  // balanceWidth があれば、行の長さがそろうように、こちらで行を分ける(文字の大きさに合わせた見積もりの幅を超えない範囲で)
+  const rows = balanceWidth ? balancedRows(phrases.map((x) => x.phrase), fontSize, balanceWidth) : null;
+  const textStyle = { fontSize, fontWeight: weight, lineHeight, color, ...(family ? { fontFamily: family } : {}) };
+  const body = rows ? (
+    <div style={{ display: "flex", flex: 1, flexDirection: "column", alignItems: "flex-start", ...textStyle }}>
+      {rows.map((row, r) => {
+        const first = rows.slice(0, r).reduce((sum, x) => sum + x.length, 0);
+        return (
+          <div key={r} style={{ display: "flex", flexWrap: "nowrap" }}>
+            {row.map((_, i) => renderPhrase(phrases[first + i], first + i))}
+          </div>
+        );
+      })}
     </div>
+  ) : (
+    <div style={{ display: "flex", flex: 1, flexWrap: "wrap", justifyContent: center ? "center" : "flex-start", ...textStyle }}>{phrases.map(renderPhrase)}</div>
   );
   if (!scaleX || scaleX === 1) return body;
   // 広い幅で折り返してから、横に縮めて、縦長にする
@@ -363,11 +429,16 @@ function countLines(text: string, size: number, width: number): number {
  * maxHeight: 見出しに使える高さ(キャラクターの上端までの残り)。見出しが短いと、文字がとても大きくなり、
  * 小見出しがキャラクターと重なるため、行数×文字の大きさ×行の高さがこの高さに収まる大きさにする。
  */
+/** 表紙の大見出しを折り返す幅(縦長のフォントは、横に縮めるので、そのぶん広く取る。見積もりの誤差に備えて、少し余裕を見る) */
+function titleWidth(scaleX = 1): number {
+  return (940 / scaleX) * 0.95;
+}
+
 function fitTitleSize(title: string, scaleX = 1, maxHeight = Infinity): number {
   const heightOf = (lines: number, size: number) => lines * size * TITLE_LINE_HEIGHT;
   // 縦長にするフォントは、折り返しの幅が広がるぶん、文字を大きくできる
   // 見積もりの誤差(フォントごとの文字幅の違い)で、はみ出して行が増えないよう、少し余裕を見る
-  const width = (940 / scaleX) * 0.95;
+  const width = titleWidth(scaleX);
   const MIN = 80;
   const MAX = scaleX < 1 ? 210 : 168;
   for (let size = MAX; size >= 100; size -= 4) {
@@ -405,7 +476,7 @@ function CoverPage({ script, kindLabel, images, total, font }: { script: Instagr
         {/* 誰に向けた話か(無ければ、切り口の名前) */}
         <div style={{ display: "flex", padding: "10px 32px", borderRadius: 9999, background: COLOR.amber, color: COLOR.espresso.bottom, fontSize: 38, fontWeight: 900 }}>{hook.kicker ?? kindLabel}</div>
         <div style={{ display: "flex", width: "100%", marginTop: COVER_TITLE_MARGIN }}>
-          <Phrases text={hook.title} fontSize={titleSize} weight={font.weight} family="Title" scaleX={font.scaleX} lineHeight={TITLE_LINE_HEIGHT} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
+          <Phrases text={hook.title} fontSize={titleSize} weight={font.weight} family="Title" scaleX={font.scaleX} lineHeight={TITLE_LINE_HEIGHT} color={COLOR.base} balanceWidth={titleWidth(font.scaleX)} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
         </div>
         <div style={{ display: "flex", width: "100%", marginTop: COVER_SUB_MARGIN }}>
           <Phrases text={hook.sub} fontSize={subSize} lineHeight={1.4} color={COLOR.amberSoft} />
