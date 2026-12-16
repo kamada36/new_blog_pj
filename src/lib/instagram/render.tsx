@@ -211,7 +211,8 @@ function Phrases({
   // 強調は、文節の中の、その範囲の文字だけに色をつける。
   const at = mark?.text ? text.indexOf(mark.text) : -1;
   const markRange = mark && mark.text && at >= 0 ? { from: at, to: at + mark.text.length } : null;
-  const split = splitPhrases(text);
+  // 幅に収まらない長い文節は、文字ごとに分ける(1つの塊のままだと、枠からはみ出す)
+  const split = splitPhrases(text).flatMap((phrase) => (balanceWidth && textWidth(phrase, fontSize) > balanceWidth ? [...phrase] : [phrase]));
   const phrases = split.map((phrase, i) => {
     const start = split.slice(0, i).reduce((sum, x) => sum + x.length, 0);
     const end = start + phrase.length;
@@ -436,6 +437,9 @@ function titleWidth(scaleX = 1): number {
 
 function fitTitleSize(title: string, scaleX = 1, maxHeight = Infinity): number {
   const heightOf = (lines: number, size: number) => lines * size * TITLE_LINE_HEIGHT;
+  const phrases = splitPhrases(title);
+  // 1つの文節(「マイナンバーカードの」など)が幅を超える大きさは、行の途中で文字を切ることになるので、避ける
+  const wide = (size: number) => phrases.some((phrase) => textWidth(phrase, size) > width);
   // 縦長にするフォントは、折り返しの幅が広がるぶん、文字を大きくできる
   // 見積もりの誤差(フォントごとの文字幅の違い)で、はみ出して行が増えないよう、少し余裕を見る
   const width = titleWidth(scaleX);
@@ -443,11 +447,11 @@ function fitTitleSize(title: string, scaleX = 1, maxHeight = Infinity): number {
   const MAX = scaleX < 1 ? 210 : 168;
   for (let size = MAX; size >= 100; size -= 4) {
     const lines = countLines(title, size, width);
-    if (lines <= 2 && heightOf(lines, size) <= maxHeight) return size;
+    if (lines <= 2 && heightOf(lines, size) <= maxHeight && !wide(size)) return size;
   }
   for (let size = 124; size >= MIN; size -= 4) {
     const lines = countLines(title, size, width);
-    if (lines <= 3 && heightOf(lines, size) <= maxHeight) return size;
+    if (lines <= 3 && heightOf(lines, size) <= maxHeight && !wide(size)) return size;
   }
   return MIN;
 }
