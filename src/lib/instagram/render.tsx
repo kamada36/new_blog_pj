@@ -360,31 +360,54 @@ function countLines(text: string, size: number, width: number): number {
 /**
  * 表紙の大見出しの文字の大きさ。2行に収まる最大の大きさ(あまり小さくなるなら、3行に収まる最大の大きさ)にする。
  * 見出しが長くても、下のキャラクターにかからない。
+ * maxHeight: 見出しに使える高さ(キャラクターの上端までの残り)。見出しが短いと、文字がとても大きくなり、
+ * 小見出しがキャラクターと重なるため、行数×文字の大きさ×行の高さがこの高さに収まる大きさにする。
  */
-function fitTitleSize(title: string, scaleX = 1): number {
+function fitTitleSize(title: string, scaleX = 1, maxHeight = Infinity): number {
+  const heightOf = (lines: number, size: number) => lines * size * TITLE_LINE_HEIGHT;
   // 縦長にするフォントは、折り返しの幅が広がるぶん、文字を大きくできる
   // 見積もりの誤差(フォントごとの文字幅の違い)で、はみ出して行が増えないよう、少し余裕を見る
   const width = (940 / scaleX) * 0.95;
   const MIN = 80;
   const MAX = scaleX < 1 ? 210 : 168;
-  for (let size = MAX; size >= 100; size -= 4) if (countLines(title, size, width) <= 2) return size;
-  for (let size = 124; size >= MIN; size -= 4) if (countLines(title, size, width) <= 3) return size;
+  for (let size = MAX; size >= 100; size -= 4) {
+    const lines = countLines(title, size, width);
+    if (lines <= 2 && heightOf(lines, size) <= maxHeight) return size;
+  }
+  for (let size = 124; size >= MIN; size -= 4) {
+    const lines = countLines(title, size, width);
+    if (lines <= 3 && heightOf(lines, size) <= maxHeight) return size;
+  }
   return MIN;
 }
 
+const TITLE_LINE_HEIGHT = 1.25;
+/** 表紙の縦の配置(px。画像は 1080×1350)。文字の塊は上から、キャラクターは下から置く */
+const COVER_TEXT_TOP = 168;
+const COVER_TEXT_WIDTH = 940;
+const COVER_BADGE_HEIGHT = 72;
+const COVER_TITLE_MARGIN = 38;
+const COVER_SUB_MARGIN = 34;
+/** キャラクターの絵の上端(= 高さ 1350 − 下からの位置 104 − 絵の大きさ 390) */
+const COVER_AVATAR_TOP = 1350 - 104 - 390;
+/** 見積もりの誤差と、キャラクターの頭との間に空ける余裕 */
+const COVER_SAFETY = 28;
+
 function CoverPage({ script, kindLabel, images, total, font }: { script: InstagramScript; kindLabel: string; images: Images; total: number; font: CoverFont }) {
   const { hook } = script;
-  const titleSize = fitTitleSize(hook.title, font.scaleX);
   const subSize = sizeFor([...hook.sub].length, [[20, 44], [28, 40]], 36);
+  // 見出しに使える高さ = キャラクターの上端 − (上の余白 + 見出しの前後 + バッジ + 小見出し + 余裕)。小見出しが2行になるときも、ここで引く
+  const subHeight = countLines(hook.sub, subSize, COVER_TEXT_WIDTH) * subSize * 1.4;
+  const titleSize = fitTitleSize(hook.title, font.scaleX, COVER_AVATAR_TOP - COVER_TEXT_TOP - COVER_BADGE_HEIGHT - COVER_TITLE_MARGIN - COVER_SUB_MARGIN - subHeight - COVER_SAFETY);
   return (
     <Frame page={1} total={total} dark>
-      <div style={{ position: "absolute", left: PAD, right: PAD, top: 168, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+      <div style={{ position: "absolute", left: PAD, right: PAD, top: COVER_TEXT_TOP, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
         {/* 誰に向けた話か(無ければ、切り口の名前) */}
         <div style={{ display: "flex", padding: "10px 32px", borderRadius: 9999, background: COLOR.amber, color: COLOR.espresso.bottom, fontSize: 38, fontWeight: 900 }}>{hook.kicker ?? kindLabel}</div>
-        <div style={{ display: "flex", width: "100%", marginTop: 38 }}>
-          <Phrases text={hook.title} fontSize={titleSize} weight={font.weight} family="Title" scaleX={font.scaleX} lineHeight={1.25} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
+        <div style={{ display: "flex", width: "100%", marginTop: COVER_TITLE_MARGIN }}>
+          <Phrases text={hook.title} fontSize={titleSize} weight={font.weight} family="Title" scaleX={font.scaleX} lineHeight={TITLE_LINE_HEIGHT} color={COLOR.base} mark={{ text: hook.highlight, color: COLOR.amber, band: "rgba(240, 189, 131, 0.3)" }} />
         </div>
-        <div style={{ display: "flex", width: "100%", marginTop: 34 }}>
+        <div style={{ display: "flex", width: "100%", marginTop: COVER_SUB_MARGIN }}>
           <Phrases text={hook.sub} fontSize={subSize} lineHeight={1.4} color={COLOR.amberSoft} />
         </div>
       </div>
