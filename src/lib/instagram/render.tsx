@@ -468,7 +468,7 @@ const COVER_AVATAR_TOP = 1350 - 104 - 390;
 /** 見積もりの誤差と、キャラクターの頭との間に空ける余裕 */
 const COVER_SAFETY = 28;
 
-function CoverPage({ script, kindLabel, images, total, font }: { script: InstagramScript; kindLabel: string; images: Images; total: number; font: CoverFont }) {
+function CoverPage({ script, kindLabel, images, total, font, reel }: { script: InstagramScript; kindLabel: string; images: Images; total: number; font: CoverFont; reel?: boolean }) {
   const { hook } = script;
   const subSize = sizeFor([...hook.sub].length, [[20, 44], [28, 40]], 36);
   // 見出しに使える高さ = キャラクターの上端 − (上の余白 + 見出しの前後 + バッジ + 小見出し + 余裕)。小見出しが2行になるときも、ここで引く
@@ -495,7 +495,7 @@ function CoverPage({ script, kindLabel, images, total, font }: { script: Instagr
         <Avatar src={images.coverAiko} size={390} />
       </div>
       <div style={{ position: "absolute", left: 0, right: 0, bottom: 34, display: "flex", justifyContent: "center", fontSize: 36, fontWeight: 900, color: COLOR.coffee }}>
-        {hook.kicker ? `${kindLabel}  |  ` : ""}スワイプして続きを見る →
+        {reel ? kindLabel : `${hook.kicker ? `${kindLabel}  |  ` : ""}スワイプして続きを見る →`}
       </div>
     </Frame>
   );
@@ -748,7 +748,7 @@ export async function renderSlides(script: InstagramScript, options: RenderOptio
   ]);
   const images: Images = { coverResilient, coverAiko, ctaResilient, ctaAiko, slide: slideImages };
 
-  const pages: ReactNode[] = [<CoverPage key="cover" script={script} kindLabel={KIND_LABEL[kind]} images={images} total={total} font={coverFont} />];
+  const pages: ReactNode[] = [<CoverPage key="cover" script={script} kindLabel={KIND_LABEL[kind]} images={images} total={total} font={coverFont} reel={options.reel} />];
   if (!options.onlyCover) script.slides.forEach((slide, i) => {
     const props = { n: i + 1, page: i + 2, total, images: images.slide[i] };
     if (slide.type === "point") pages.push(<PointPage key={i} slide={slide} {...props} />);

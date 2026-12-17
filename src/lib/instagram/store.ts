@@ -307,17 +307,22 @@ export interface ApproveResult {
   rejected: { id: string; reason: string }[];
 }
 
-/** 投稿予定として、すでに日が埋まっている日時(まだ投稿されていない承認済み・投稿中と、今日以降に投稿したもの) */
-async function takenTimes(excludeIds: string[]): Promise<Date[]> {
+/**
+ * 投稿予定として、すでに日が埋まっている日時(まだ投稿されていない承認済み・投稿中と、今日以降に投稿したもの)。
+ * リールも1日の枠を使うため、カルーセルとリールの両方を数える。excludeIds・excludeReelIds は、いま承認する投稿・リール(自分自身は数えない)。
+ */
+export async function takenTimes(excludeIds: string[], excludeReelIds: string[] = []): Promise<Date[]> {
   const since = new Date(Date.now() - 36 * 60 * 60 * 1000);
-  const rows = await prisma.instagramPost.findMany({
-    where: {
-      id: { notIn: excludeIds },
-      OR: [{ status: { in: ["approved", "publishing", "draft"] }, scheduledAt: { not: null } }, { status: "posted", postedAt: { gte: since } }],
-    },
-    select: { scheduledAt: true, postedAt: true, status: true },
+  const occupied = (ids: string[]) => ({
+    id: { notIn: ids },
+    OR: [{ status: { in: ["approved", "publishing", "draft"] }, scheduledAt: { not: null } }, { status: "posted", postedAt: { gte: since } }],
   });
-  return rows.flatMap((r) => (r.status === "posted" ? (r.postedAt ? [r.postedAt] : []) : r.scheduledAt ? [r.scheduledAt] : []));
+  const select = { scheduledAt: true, postedAt: true, status: true } as const;
+  const [rows, reelRows] = await Promise.all([
+    prisma.instagramPost.findMany({ where: occupied(excludeIds), select }),
+    prisma.instagramReel.findMany({ where: occupied(excludeReelIds), select }),
+  ]);
+  return [...rows, ...reelRows].flatMap((r) => (r.status === "posted" ? (r.postedAt ? [r.postedAt] : []) : r.scheduledAt ? [r.scheduledAt] : []));
 }
 
 /** 予約済みの投稿日時を使うには、これだけ先であること(承認してすぐ投稿されないように) */
@@ -427,9 +432,12 @@ export async function revertToDraft(id: string): Promise<boolean> {
 
 /** 投稿(画像も)を削除する。投稿済みのものは、履歴として残すため削除できない。 */
 export async function deletePost(id: string): Promise<boolean> {
-  const post = await prisma.instagramPost.findUnique({ where: { id }, select: { status: true, slideKeys: true } });
+  const post = await prisma.instagramPost.findUnique({ where: { id }, select: { status: true, slideKeys: true, reel: { select: { id: true, status: true, sceneKeys: true, videoKey: true } } } });
   if (!post || post.status === "posted" || post.status === "publishing") return false;
+  // リール(元の投稿と一緒に消える)が投稿済み・投稿中なら、履歴を残すため、消さない
+  if (post.reel && (post.reel.status === "posted" || post.reel.status === "publishing")) return false;
   await prisma.instagramPost.delete({ where: { id } });
-  await Promise.allSettled(stringList(post.slideKeys).map((k) => deleteFileFromR2(k)));
+  const reelKeys = post.reel ? [...stringList(post.reel.sceneKeys), ...(post.reel.videoKey ? [post.reel.videoKey] : [])] : [];
+  await Promise.allSettled([...stringList(post.slideKeys), ...reelKeys].map((k) => deleteFileFromR2(k)));
   return true;
 }

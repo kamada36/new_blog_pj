@@ -86,28 +86,47 @@ export async function createCarousel(userId: string, token: string, children: st
   return res.id;
 }
 
+/**
+ * リールの動画のコンテナを作る。動画は、Instagramが取りに来られる公開URL(MP4・H.264・AAC)であること。
+ * cover_url は、リールの表紙にする画像の公開URL(JPEG)。share_to_feed は、リールをプロフィールのフィードにも出す設定。
+ * 動画のダウンロードと処理は、このあとInstagram側で行われる(fetchContainerStatus / waitForContainer で完了を待つ)。
+ */
+export async function createReelContainer(userId: string, token: string, input: { videoUrl: string; caption: string; coverUrl?: string }): Promise<string> {
+  const res = await call<{ id: string }>("POST", `${userId}/media`, token, {
+    media_type: "REELS",
+    video_url: input.videoUrl,
+    caption: input.caption,
+    share_to_feed: true,
+    cover_url: input.coverUrl,
+  });
+  return res.id;
+}
+
 export type ContainerStatus = "FINISHED" | "IN_PROGRESS" | "ERROR" | "EXPIRED" | "PUBLISHED";
 
-export async function fetchContainerStatus(containerId: string, token: string): Promise<ContainerStatus> {
-  const res = await call<{ status_code?: ContainerStatus }>("GET", containerId, token, { fields: "status_code" });
-  return res.status_code ?? "IN_PROGRESS";
+export async function fetchContainerStatus(containerId: string, token: string): Promise<{ code: ContainerStatus; detail?: string }> {
+  // status は、失敗したときの詳しい理由(動画の形式の違いなど)。取れない版もあるため、無くても動く
+  const res = await call<{ status_code?: ContainerStatus; status?: string }>("GET", containerId, token, { fields: "status_code,status" });
+  return { code: res.status_code ?? "IN_PROGRESS", detail: res.status };
 }
 
 /**
- * コンテナが投稿できる状態(FINISHED)になるまで待つ。画像のカルーセルは数秒で済む。
+ * コンテナが投稿できる状態(FINISHED)になるまで待つ。画像のカルーセルは数秒、リールの動画は数十秒〜数分かかる(pollMs を長めにする)。
  * 時間内に終わらなければ false(呼び出し側は、次の機会に続きから再開する)。ERROR・EXPIRED は例外にする。
  */
-export async function waitForContainer(containerId: string, token: string, timeoutMs: number): Promise<boolean> {
+export async function waitForContainer(containerId: string, token: string, timeoutMs: number, options: { pollMs?: number; kind?: "image" | "video" } = {}): Promise<boolean> {
+  const pollMs = options.pollMs ?? 2000;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const status = await fetchContainerStatus(containerId, token);
-    if (status === "FINISHED") return true;
-    if (status === "ERROR" || status === "EXPIRED") {
-      throw new InstagramApiError(`Instagramが画像の処理に失敗しました(${status})。画像のURLが公開されているか、形式がJPEGかを確認してください。`, 200);
+    const { code, detail } = await fetchContainerStatus(containerId, token);
+    if (code === "FINISHED") return true;
+    if (code === "ERROR" || code === "EXPIRED") {
+      const hint = options.kind === "video" ? "動画のURLが公開されているか、形式(MP4・H.264・AAC・縦長)が合っているかを確認してください。" : "画像のURLが公開されているか、形式がJPEGかを確認してください。";
+      throw new InstagramApiError(`Instagramが${options.kind === "video" ? "動画" : "画像"}の処理に失敗しました(${code}${detail ? `: ${detail}` : ""})。${hint}`, 200);
     }
-    if (status === "PUBLISHED") return true;
-    if (Date.now() + 2000 > deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (code === "PUBLISHED") return true;
+    if (Date.now() + pollMs > deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
 

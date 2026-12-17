@@ -454,8 +454,47 @@ model InstagramPost {
 
   article   Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
   articleId String
+  /// この投稿のスライド(台本・画像)から作った、リール(縦型の動画)。作っていなければ無い
+  reel      InstagramReel?
 
   @@unique([articleId, variant])
+  @@index([status, scheduledAt])
+}
+
+/// リール(縦型の動画)の投稿。元になるカルーセル投稿(InstagramPost)の台本・スライド画像から動画を作る(1つの投稿に1本まで)。
+/// 承認・予定・投稿の状態は、カルーセル投稿と同じ流れ(status)。動画の作成の状態は videoStatus が持つ。
+model InstagramReel {
+  id             String        @id @default(cuid())
+  post           InstagramPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  postId         String        @unique
+  /// リールのキャプション(ハッシュタグ込み。最初は元の投稿のものをコピーする)
+  caption        String
+  /// "draft" | "approved" | "publishing" | "posted" | "error" | "skipped"(InstagramPost.status と同じ)
+  status         String        @default("draft")
+  scheduledAt    DateTime?
+  /// Instagram側のリールのコンテナID(投稿の途中で止まったときの再開に使う)
+  creationId     String?
+  mediaId        String?
+  permalink      String?
+  postedAt       DateTime?
+  errorMessage   String?
+  attempts       Int           @default(0)
+  /// 動画の作成の状態: "none"(未作成) | "building"(作成中) | "ready"(完成) | "error"
+  videoStatus    String        @default("none")
+  /// シーン画像(1080x1920)のR2のキーと、そのときのハッシュ。動画の元になる
+  sceneKeys      Json          @default("[]")
+  sceneHash      String?
+  /// 完成した動画のハッシュ・公開URL・R2のキー・表紙(1枚目のシーン画像)のURL・長さ(秒)
+  videoHash      String?
+  videoUrl       String?
+  videoKey       String?
+  coverUrl       String?
+  durationSec    Float?
+  videoError     String?
+  videoStartedAt DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
   @@index([status, scheduledAt])
 }
 

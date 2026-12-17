@@ -1,0 +1,57 @@
+import "server-only";
+import { prisma } from "@/lib/prisma";
+import { getPublicUrl, putObjectToR2 } from "@/lib/r2";
+import { deleteKeys, loadReelTarget, videoKeyOf } from "./target";
+import { buildReelVideo } from "./video";
+
+// 動画の組み立て(ffmpeg)。Netlifyのバックグラウンド関数(最大15分)から呼ぶ。シーン画像は、store.ts が先に作ってR2に置いておく。
+
+const FETCH_TIMEOUT_MS = 30_000;
+
+async function downloadScene(key: string): Promise<Buffer> {
+  const url = getPublicUrl(key);
+  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), cache: "no-store" });
+  if (!res.ok) throw new Error(`シーン画像を取得できませんでした(HTTP ${res.status}): ${url}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/** 「作成中」のリールの動画を組み立てて、R2へ置き、完成として記録する。失敗したら、理由を記録する(例外は投げない)。 */
+export async function executeVideoBuild(reelId: string): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    const target = await loadReelTarget(reelId);
+    if (target.reel.videoStatus !== "building") {
+      console.warn(`[instagram-reel] ${reelId}: 作成中ではないため、何もしません(${target.reel.videoStatus})。`);
+      return;
+    }
+    if (target.reel.sceneHash !== target.hash || target.reel.sceneKeys.length !== target.sceneCount) {
+      throw new Error("シーン画像が最新ではありません。「動画を作り直す」を、もう一度押してください。");
+    }
+
+    const scenes = await Promise.all(target.reel.sceneKeys.map(downloadScene));
+    const { video, durationSec } = await buildReelVideo(scenes, target.seconds);
+    const key = videoKeyOf(reelId, target.hash);
+    await putObjectToR2(key, video, "video/mp4", "public, max-age=31536000, immutable");
+
+    const done = await prisma.instagramReel.updateMany({
+      where: { id: reelId, videoStatus: "building" },
+      data: {
+        videoStatus: "ready",
+        videoHash: target.hash,
+        videoKey: key,
+        videoUrl: getPublicUrl(key),
+        coverUrl: getPublicUrl(target.reel.sceneKeys[0]),
+        durationSec,
+        videoError: null,
+      },
+    });
+    if (done.count > 0 && target.reel.videoKey && target.reel.videoKey !== key) await deleteKeys([target.reel.videoKey]);
+    console.log(`[instagram-reel] ${reelId}: 動画を作りました(${Math.round((Date.now() - startedAt) / 100) / 10}秒, ${durationSec}秒の動画, ${Math.round(video.length / 1024)}KB)`);
+  } catch (error) {
+    console.error(`[instagram-reel] ${reelId}: 動画の作成に失敗しました:`, error);
+    const message = error instanceof Error ? error.message : "動画の作成に失敗しました。";
+    await prisma.instagramReel
+      .updateMany({ where: { id: reelId, videoStatus: "building" }, data: { videoStatus: "error", videoError: message.slice(0, 500) } })
+      .catch(() => undefined);
+  }
+}
