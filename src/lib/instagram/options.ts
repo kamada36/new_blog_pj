@@ -165,6 +165,8 @@ export interface RenderOptions {
   texts: CtaTexts;
   /** 表紙だけを描く(フォントの見本づくりなど) */
   onlyCover?: boolean;
+  /** リール(動画)の1シーンとして描く。「スワイプして続きを見る」など、画像の投稿だけで意味のある文言を出さない(絵の作りは変えない) */
+  reel?: boolean;
 }
 
 type Profile = { snsX?: string | null; snsThreads?: string | null };

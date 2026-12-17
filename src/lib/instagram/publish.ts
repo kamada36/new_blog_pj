@@ -8,6 +8,8 @@ import {
   publishContainer,
   waitForContainer,
 } from "./api";
+import { triggerReelBackground } from "./reel/dispatch";
+import { MAX_ATTEMPTS as REEL_MAX_ATTEMPTS, STALE_REEL_PUBLISHING_MS } from "./reel/publish";
 import { parseScript } from "./script";
 import { requireConnection } from "./settings";
 
@@ -100,13 +102,22 @@ export async function publishPost(postId: string, budgetMs: number): Promise<Pub
   }
 }
 
-/** 投稿予定の時刻を過ぎた承認済みの投稿を、1件投稿する。定期実行から呼ぶ。 */
+/** 定期実行の関数が、リールの投稿を依頼する先のサイトのURL(Netlifyが、公開中のサイトのURLを環境変数 URL に入れる) */
+function siteOrigin(): string | null {
+  const url = process.env.URL || process.env.NEXT_PUBLIC_SITE_URL;
+  return url ? url.replace(/\/+$/, "") : null;
+}
+
+/**
+ * 投稿予定の時刻を過ぎた承認済みの投稿(カルーセル・リール)を、1件だけ投稿する。定期実行から呼ぶ。
+ * カルーセルは、この関数の中で投稿する。リールは、動画の処理の待ち時間が長い(数分)ため、バックグラウンド関数へ依頼して、すぐに戻る。
+ */
 export async function publishDuePosts(budgetMs: number): Promise<PublishOutcome> {
   const now = new Date();
 
-  // 何もすることが無い回が大半なので、その回の実行時間(=Netlifyの利用量)を短くするため、2つの確認を並行して行う
+  // 何もすることが無い回が大半なので、その回の実行時間(=Netlifyの利用量)を短くするため、確認は並行して行う
   // (Netlifyの関数と、DBの間は遠く、1回の問い合わせに時間がかかる)。
-  const [stale, due] = await Promise.all([
+  const [stale, due, staleReels, dueReel] = await Promise.all([
     // 途中で打ち切られて「投稿中」のまま残ったものを、再開できる状態へ戻すための確認
     prisma.instagramPost.findMany({
       where: { status: "publishing", updatedAt: { lt: new Date(now.getTime() - STALE_PUBLISHING_MS) } },
@@ -115,9 +126,25 @@ export async function publishDuePosts(budgetMs: number): Promise<PublishOutcome>
     prisma.instagramPost.findFirst({
       where: { status: "approved", scheduledAt: { lte: now } },
       orderBy: { scheduledAt: "asc" },
-      select: { id: true },
+      select: { id: true, scheduledAt: true },
+    }),
+    prisma.instagramReel.findMany({
+      where: { status: "publishing", updatedAt: { lt: new Date(now.getTime() - STALE_REEL_PUBLISHING_MS) } },
+      select: { id: true, attempts: true },
+    }),
+    prisma.instagramReel.findFirst({
+      where: { status: "approved", scheduledAt: { lte: now } },
+      orderBy: { scheduledAt: "asc" },
+      select: { id: true, scheduledAt: true },
     }),
   ]);
+  for (const s of staleReels) {
+    if (s.attempts + 1 >= REEL_MAX_ATTEMPTS) {
+      await prisma.instagramReel.update({ where: { id: s.id }, data: { status: "error", attempts: s.attempts + 1, errorMessage: "投稿の途中で処理が止まりました。Instagramに投稿されていないか確認してから、再試行してください。" } });
+    } else {
+      await prisma.instagramReel.update({ where: { id: s.id }, data: { status: "approved", attempts: s.attempts + 1 } });
+    }
+  }
   for (const s of stale) {
     if (s.attempts + 1 >= MAX_ATTEMPTS) {
       await prisma.instagramPost.update({ where: { id: s.id }, data: { status: "error", attempts: s.attempts + 1, errorMessage: "投稿の途中で処理が止まりました。Instagramに投稿されていないか確認してから、再試行してください。" } });
@@ -126,6 +153,19 @@ export async function publishDuePosts(budgetMs: number): Promise<PublishOutcome>
     }
   }
 
+  // 予定が早いほうから、1件だけ
+  if (dueReel && (!due || (dueReel.scheduledAt && due.scheduledAt && dueReel.scheduledAt <= due.scheduledAt))) {
+    const origin = siteOrigin();
+    if (!origin) return { kind: "error", postId: dueReel.id, message: "サイトのURLが分からないため、リールの投稿を依頼できませんでした(環境変数 URL)。" };
+    try {
+      await triggerReelBackground(dueReel.id, "publish", origin);
+      return { kind: "pending", postId: dueReel.id };
+    } catch (error) {
+      // 依頼できなかったときは、投稿待ちのまま残す(次の定期実行で、もう一度依頼する)
+      console.error(`[instagram] リール ${dueReel.id} の投稿を依頼できませんでした:`, error);
+      return { kind: "retry", postId: dueReel.id, message: messageOf(error) };
+    }
+  }
   if (!due) return { kind: "none" };
   return publishPost(due.id, budgetMs);
 }

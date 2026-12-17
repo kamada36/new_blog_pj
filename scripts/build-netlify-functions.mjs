@@ -14,6 +14,7 @@ await build({
   entryPoints: [
     resolve(root, "netlify/functions-src/ai-job-background.ts"),
     resolve(root, "netlify/functions-src/instagram-publish-scheduled.ts"),
+    resolve(root, "netlify/functions-src/instagram-reel-background.ts"),
     resolve(root, "netlify/functions-src/ops-run-background.ts"),
     resolve(root, "netlify/functions-src/ops-tick-scheduled.ts"),
     resolve(root, "netlify/functions-src/ops-discord-background.ts"),
@@ -30,11 +31,11 @@ await build({
   alias: { "next/cache": resolve(root, "netlify/shims/next-cache.ts") },
   plugins: [
     {
-      // Instagramのスライド画像を描くコード(next/og・sharp など、重く、ネイティブの部品を使う)は、これらの関数では動かさない。
-      // store.ts が必要なときだけ読み込む(import("./render"))ので、関数の中へは取り込まず、外部のままにする(呼ばれることはない)。
+      // Instagramのスライド画像・リールのシーン画像を描くコード(next/og・sharp など、重く、ネイティブの部品を使う)は、これらの関数では動かさない。
+      // store.ts が必要なときだけ読み込む(import("./render")・import("./compose"))ので、関数の中へは取り込まず、外部のままにする(呼ばれることはない)。
       name: "external-instagram-render",
       setup(b) {
-        b.onResolve({ filter: /^\.\/render$/ }, (args) => (args.importer.includes("instagram") ? { path: args.path, external: true } : undefined));
+        b.onResolve({ filter: /^\.{1,2}\/(render|compose)$/ }, (args) => (args.importer.includes("instagram") ? { path: args.path, external: true } : undefined));
       },
     },
   ],
