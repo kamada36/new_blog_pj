@@ -35,7 +35,8 @@ async function main() {
   const { publishReel } = await import("../src/lib/instagram/reel/publish");
   const { publishDuePosts } = await import("../src/lib/instagram/publish");
   const { loadReelTarget } = await import("../src/lib/instagram/reel/target");
-  const { sceneSeconds, totalSeconds } = await import("../src/lib/instagram/reel/timeline");
+  const { REEL_PART_COUNT, REEL_SECONDS } = await import("../src/lib/instagram/reel/timeline");
+  const { buildReelCaption } = await import("../src/lib/instagram/reel/format");
   const bundled = Boolean(process.env.REEL_BUNDLE);
   const reelBackground = (await import(bundled ? "../netlify/functions/instagram-reel-background.mjs" : "../netlify/functions-src/instagram-reel-background")).default as (req: Request) => Promise<void>;
   const { reelToken } = await import("../src/lib/instagram/reel/dispatch");
@@ -83,30 +84,26 @@ async function main() {
     caption: "サンプルのキャプションです。",
     hashtags: ["#未経験転職", "#IT転職"],
   });
-  const post = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 1, script, caption: "投稿のキャプション\n\n#未経験転職" } });
+  const post = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 1, script, caption: "投稿のキャプション\n\n#未経験転職", status: "posted", postedAt: new Date() } });
+  const draftPost = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 3, script, caption: "未投稿" } });
   const keys: string[] = [];
 
   try {
-    // ── 時間割 ──
-    const seconds = sceneSeconds(script);
-    assert.equal(seconds.length, script.slides.length + 2, "シーンの数は、スライドの枚数と同じ");
-    assert.ok(seconds.every((s) => s >= 3 && s <= 8), `各シーンは3〜8秒: ${seconds}`);
-    assert.ok(totalSeconds(seconds) < 90);
-    console.log("時間割", seconds, "合計", totalSeconds(seconds), "秒");
-
     // ── 作成(1つの投稿に1本まで) ──
     const created = await createReel(post.id);
-    assert.equal(created.sceneCount, seconds.length);
+    assert.equal(created.sceneCount, REEL_PART_COUNT);
     await assert.rejects(() => createReel(post.id), /すでに/);
+    await assert.rejects(() => createReel(draftPost.id), /投稿し終えた/);
     const reel0 = await prisma.instagramReel.findUniqueOrThrow({ where: { id: created.id } });
-    assert.equal(reel0.caption, "投稿のキャプション\n\n#未経験転職", "キャプションは、元の投稿からコピーされる");
+    assert.equal(reel0.caption, buildReelCaption("リールのテスト記事", ["#未経験転職", "#IT転職"]), "キャプションは、告知用の文面になる");
+    assert.match(reel0.caption, /フィードの投稿をチェック/);
     assert.equal(reel0.videoStatus, "none");
 
-    // ── シーン画像(2枚ずつ・並行。本番の画面と同じ分け方) ──
+    // ── 部品の画像(2個ずつ・並行。本番の画面と同じ分け方) ──
     const target0 = await loadReelTarget(created.id);
     const t0 = Date.now();
-    await Promise.all([0, 2, 4].map((from) => renderReelPages(created.id, from, Math.min(2, created.sceneCount - from))));
-    console.log(`シーン画像 ${created.sceneCount} 枚を描きました(${Date.now() - t0}ms)`);
+    await Promise.all([0, 2].map((from) => renderReelPages(created.id, from, Math.min(2, created.sceneCount - from))));
+    console.log(`部品の画像 ${created.sceneCount} 個を描きました(${Date.now() - t0}ms)`);
     await assert.rejects(() => renderReelPages(created.id, 99, 1), /指定が正しくありません/);
 
     // ── 動画の組み立て ──
@@ -124,7 +121,7 @@ async function main() {
     assert.equal(built.videoHash, target0.hash);
     assert.ok(built.videoKey && built.videoUrl && built.coverUrl);
     keys.push(built.videoKey!);
-    assert.ok(Math.abs((built.durationSec ?? 0) - totalSeconds(seconds)) < 0.05);
+    assert.equal(built.durationSec, REEL_SECONDS);
     console.log(`動画を組み立てました(${Date.now() - t1}ms, ${built.durationSec}秒)`);
     const head = await realFetch(built.videoUrl!, { method: "GET" });
     assert.equal(head.status, 200);
@@ -213,11 +210,11 @@ async function main() {
     assert.ok(blocked.kind === "error" && /最新ではありません/.test(blocked.message));
     assert.equal(igCalls.length, 0, "古い動画は、Instagramへ送らない");
 
-    // ── 後片付け: 投稿済み以外は、動画・シーン画像ごと削除できる ──
+    // ── 後片付け: 投稿済み以外は、動画・部品の画像ごと削除できる ──
     await prisma.instagramReel.update({ where: { id: created.id }, data: { status: "draft" } });
     assert.equal(await deleteReel(created.id), true);
     assert.equal(await prisma.instagramReel.count(), 0);
-    assert.equal(await prisma.instagramPost.count(), 1, "元の投稿は残る");
+    assert.equal(await prisma.instagramPost.count(), 2, "元の投稿は残る");
     console.log("すべて成功しました。");
   } finally {
     await Promise.allSettled(keys.map((k) => deleteFileFromR2(k)));

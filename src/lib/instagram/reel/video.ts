@@ -4,22 +4,20 @@ import { accessSync, constants } from "node:fs";
 import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { cpus, freemem, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { FADE_SECONDS, REEL_MAX_SECONDS, totalSeconds } from "./timeline";
+import { REEL_HEIGHT, REEL_WIDTH } from "./format";
+import { REEL_SECONDS } from "./timeline";
 
-// シーン画像(1080×1920のJPEG)から、リールの動画(MP4)を、ffmpegで組み立てる。
+// 告知リールの部品の画像(表紙・ポップアップ・案内・キラキラ)から、動画(MP4)を、ffmpegで組み立てる。
 // ffmpeg は npm の ffmpeg-static が持つ実行ファイルを使う(Netlifyでは、バックグラウンド関数に同梱する。netlify.toml の included_files)。
 // この関数の中で `import "ffmpeg-static"` はしない: 関数は esbuild で1つのファイルにまとめるため、実行ファイルの場所を、まとめたファイルの位置から探してしまう。
 // 代わりに、実行時に、決まった場所から探す(findFfmpeg)。
 //
-// 組み立て方: 動画全体を1回のffmpegで作ると、静止している間も、毎フレーム全画面の処理が走り、CPUの少ないサーバー(Netlifyの関数)では何分もかかった。
-// そこで、「静止している区間」と「シーンの切り替え(クロスフェード、約0.4秒)」を別々の短いクリップとして作り、最後に、再エンコードせずにつなぐ。
-// 静止区間は、同じ画面を繰り返すだけなので、とても軽い。どの段階で止まったかも、分かる。
+// 動画は、表紙をゆっくりズームさせ、その上に、ポップアップ・キラキラ・案内を、動きをつけて重ねたもの(約6秒、180フレーム)。
+// 以前の、複数のシーンをつなぐ方式(1000フレーム超)より、処理が軽い。
 
 const FPS = 30;
-/** 1つのクリップを作る時間の上限。静止区間は、手元では1秒以下で終わる */
-const STEP_TIMEOUT_MS = 90 * 1000;
-/** 組み立て全体の上限(バックグラウンド関数は最大15分で、そのうち、動画の組み立てに使える時間) */
-const TOTAL_TIMEOUT_MS = 8 * 60 * 1000;
+/** 組み立ての時間の上限(バックグラウンド関数は最大15分)。手元では、CPU1コアでも数秒〜10秒ほどで終わるので、これを超えるのは異常 */
+const BUILD_TIMEOUT_MS = 4 * 60 * 1000;
 /**
  * ffmpegが使うスレッド数。指定しないと、ffmpeg(x264)は、サーバーの全コアに合わせて大量のスレッドを作る。
  * Netlifyの関数は、見かけ上のコア数は多いのに、使えるCPUは少ないため、スレッドが奪い合いになって極端に遅くなり、メモリも使い切りやすい。
@@ -97,93 +95,99 @@ function run(binary: string, args: string[], options: { cwd: string; timeoutMs: 
   });
 }
 
-// ─── 組み立ての計画 ─────────────────────────────────────────────────────
+// ─── 動きの設計 ─────────────────────────────────────────────────────────
 
-/** 動画を作るための、短いクリップ。hold = 1つのシーンを静止して見せる、fade = 2つのシーンのクロスフェード */
-export type Clip = { kind: "hold"; scene: number; frames: number } | { kind: "fade"; from: number; to: number; frames: number };
+/** ポップアップの大きさ(部品の画像に対する倍率)と、画面の中の位置(中心。px)。上端は、Instagramの上のボタンに重ならないよう、約270pxより下 */
+const BADGE = { scale: 0.6, x: 790, y: 440 };
+/** 案内の中心の高さ(px)。表紙の下の帯の上 */
+const HINT_Y = 1575;
+/** キラキラ: 中心の位置(px)・大きさ(部品の画像に対する倍率)・瞬きのずれ(位相) */
+const STARS = [
+  { x: 270, y: 380, size: 0.7, phase: 0 },
+  { x: 1010, y: 330, size: 0.5, phase: 1.7 },
+  { x: 960, y: 760, size: 0.6, phase: 3.1 },
+  { x: 150, y: 700, size: 0.4, phase: 4.4 },
+];
+/** ポップアップが出る時刻(秒)と、案内が出る時刻 */
+const BADGE_AT = 0.5;
+const HINT_AT = 1.6;
 
 /**
- * 動画の計画: シーンの画像と、各シーンの長さから、クリップの並びを決める。フレーム数で数える(クリップをつないで、全体のずれを出さないため)。
- * 最初のシーンは、そのまま始まり、次のシーンへは、切り替えのクリップで移る。切り替えのぶんは、次のシーンの長さから引く
- * (全体の長さは、各シーンの長さの合計 + 最後の切り替えのぶん = totalSeconds)。
+ * ポップアップの大きさの倍率(時刻 t の式)。BADGE_AT まで0 → 0.3秒で1.18倍まで急に大きく → 0.2秒で1倍に戻る(弾む) → その後は、ゆっくり脈打つ。
+ * ffmpeg の式の中の , は、式全体を単引用符で囲んで渡す(引数をそのまま渡すので、シェルの引用は要らない)。
  */
-export function planClips(seconds: number[]): Clip[] {
-  const fade = Math.round(FADE_SECONDS * FPS);
-  const frames = seconds.map((s) => Math.round(s * FPS));
-  const clips: Clip[] = [{ kind: "hold", scene: 0, frames: frames[0] }];
-  for (let i = 1; i < seconds.length; i++) {
-    clips.push({ kind: "fade", from: i - 1, to: i, frames: fade });
-    // 切り替えの0.4秒は、このシーンの長さに含める。ただし最後のシーンだけは、全体の末尾にも余韻を持たせるため、引かない
-    clips.push({ kind: "hold", scene: i, frames: Math.max(1, frames[i] - (i === seconds.length - 1 ? 0 : fade)) });
-  }
-  return clips;
+const POP = `if(lt(t,${BADGE_AT}),0,if(lt(t,${BADGE_AT + 0.3}),(t-${BADGE_AT})/0.3*1.18,if(lt(t,${BADGE_AT + 0.5}),1.18-0.18*(t-${BADGE_AT + 0.3})/0.2,1+0.035*sin(2*PI*(t-${BADGE_AT + 0.5})*1.5))))`;
+
+/** ffmpeg のフィルタ(動きの定義)。入力: 0=表紙(1枚) 1=ポップアップ 2=案内 3=キラキラ */
+export function teaserFilter(): string {
+  const parts: string[] = [];
+  // 表紙: 6秒かけて、6%だけゆっくり拡大する。元の画像を先に大きくしておくと、動きがなめらかになる(画素の丸めによる、ちらつきを防ぐ)
+  parts.push(
+    `[0:v]scale=${REEL_WIDTH * 3}:${REEL_HEIGHT * 3}:flags=bicubic,zoompan=z='1+0.06*on/${REEL_SECONDS * FPS - 1}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${REEL_SECONDS * FPS}:s=${REEL_WIDTH}x${REEL_HEIGHT}:fps=${FPS},format=yuv420p[bg]`
+  );
+  // ポップアップ: 出る時刻に、弾みながら大きくなり、その後は、少し揺れる
+  parts.push(
+    `[1:v]format=rgba,rotate=a='if(lt(t,${BADGE_AT}),0,0.045*sin(2*PI*1.3*(t-${BADGE_AT})))':c=none,scale=w='max(2,round(iw*${BADGE.scale}*${POP}))':h='max(2,round(ih*${BADGE.scale}*${POP}))':eval=frame[badge]`
+  );
+  parts.push(`[bg][badge]overlay=x='${BADGE.x}-w/2':y='${BADGE.y}-h/2+if(gt(t,${BADGE_AT + 0.5}),12*sin(2*PI*(t-${BADGE_AT + 0.5})*1.2),0)':eval=frame[v1]`);
+  // 案内: 少しあとで、ふわっと現れ、ゆっくり上下に揺れる
+  parts.push(`[2:v]format=rgba,fade=t=in:st=${HINT_AT}:d=0.4:alpha=1[hint]`);
+  parts.push(`[v1][hint]overlay=x='(W-w)/2':y='${HINT_Y}-h/2+6*sin(2*PI*t*1.5)':eval=frame[v2]`);
+  // キラキラ: ポップアップが出たあと、位置ごとにずらして、大きくなったり小さくなったりを繰り返す
+  parts.push(`[3:v]split=${STARS.length}${STARS.map((_, i) => `[s${i}]`).join("")}`);
+  let last = "v2";
+  STARS.forEach((star, i) => {
+    const k = `gte(t,${BADGE_AT})*${star.size}*max(0,sin(2*PI*0.9*t+${star.phase}))`;
+    parts.push(`[s${i}]format=rgba,scale=w='max(2,round(iw*${k}))':h='max(2,round(ih*${k}))':eval=frame[st${i}]`);
+    parts.push(`[${last}][st${i}]overlay=x='${star.x}-w/2':y='${star.y}-h/2':eval=frame[v${i + 3}]`);
+    last = `v${i + 3}`;
+  });
+  parts.push(`[${last}]format=yuv420p[vout]`);
+  return parts.join(";");
 }
 
-const ENCODE_ARGS = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", String(THREADS), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS), "-an", "-video_track_timescale", "15360"];
-const COMMON_ARGS = ["-y", "-hide_banner", "-loglevel", "error", "-stats"];
-/** 静止画の入力は、毎フレーム読み込まない(低いレートで読み、fps フィルタで30fpsに増やす)。画像のデコードを、30分の1にできる */
-const LOOP_INPUT = ["-loop", "1", "-framerate", "5"];
-const NORMALIZE = `fps=${FPS},format=yuv420p,setsar=1`;
-
-/** 1つのクリップを作る ffmpeg の引数(画像は、同じフォルダの scene-NN.jpg) */
-export function clipArgs(clip: Clip, output: string): string[] {
-  const scene = (i: number) => `scene-${String(i).padStart(2, "0")}.jpg`;
-  if (clip.kind === "hold") {
-    return [...COMMON_ARGS, ...LOOP_INPUT, "-i", scene(clip.scene), "-vf", NORMALIZE, "-frames:v", String(clip.frames), ...ENCODE_ARGS, output];
-  }
-  const filter = `[0:v]${NORMALIZE}[a];[1:v]${NORMALIZE}[b];[a][b]xfade=transition=fade:duration=${FADE_SECONDS}:offset=0[v]`;
+/** 動画を作る ffmpeg の引数(部品の画像は、同じフォルダの base.jpg・badge.png・hint.png・star.png) */
+export function teaserArgs(output: string): string[] {
+  const loop = (file: string) => ["-loop", "1", "-framerate", String(FPS), "-t", String(REEL_SECONDS), "-i", file];
   return [
-    ...COMMON_ARGS,
+    // -stats: 進み具合(frame=…)を標準エラーに出す。時間切れ・失敗のときの原因調べに使う
+    "-y", "-hide_banner", "-loglevel", "error", "-stats",
     "-filter_threads", String(THREADS), "-filter_complex_threads", "1",
-    ...LOOP_INPUT, "-i", scene(clip.from),
-    ...LOOP_INPUT, "-i", scene(clip.to),
-    "-filter_complex", filter, "-map", "[v]", "-frames:v", String(clip.frames), ...ENCODE_ARGS, output,
-  ];
-}
-
-/**
- * クリップをつなぐ ffmpeg の引数。映像は再エンコードしない(コピー)。
- * 音声は、無音のAAC。Instagramが音声のない動画を弾くことがないよう、念のため付ける(BGMは、あとで差し替えられる)。
- */
-export function concatArgs(listFile: string, output: string): string[] {
-  return [
-    ...COMMON_ARGS,
-    "-f", "concat", "-safe", "0", "-i", listFile,
-    "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-shortest", "-movflags", "+faststart",
+    "-i", "base.jpg",
+    ...loop("badge.png"), ...loop("hint.png"), ...loop("star.png"),
+    // 音声は、無音のAAC。Instagramが音声のない動画を弾くことがないよう、念のため付ける(BGMは、あとで差し替えられる)
+    "-f", "lavfi", "-t", String(REEL_SECONDS), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+    "-filter_complex", teaserFilter(), "-map", "[vout]", "-map", "4:a",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", String(THREADS), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
+    "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-shortest", "-t", String(REEL_SECONDS), "-movflags", "+faststart",
     output,
   ];
 }
 
-/** シーン画像(JPEG)と各シーンの長さから、MP4を組み立てる。長さ(秒)も返す。 */
-export async function buildReelVideo(scenes: Buffer[], seconds: number[]): Promise<{ video: Buffer; durationSec: number }> {
-  if (scenes.length !== seconds.length || scenes.length === 0) throw new Error("シーンの数が合っていません。");
-  const durationSec = totalSeconds(seconds);
-  if (durationSec > REEL_MAX_SECONDS + 1) throw new Error(`動画が長すぎます(${durationSec}秒)。`);
+export interface TeaserParts {
+  base: Buffer;
+  badge: Buffer;
+  hint: Buffer;
+  star: Buffer;
+}
+
+/** 部品の画像から、告知リールのMP4を組み立てる。長さ(秒)も返す。 */
+export async function buildTeaserVideo(parts: TeaserParts): Promise<{ video: Buffer; durationSec: number }> {
   const binary = await usableFfmpeg();
   // 原因調べのために、動かす環境(見かけのコア数・メモリ・スレッド数)を残す
   console.log(`[instagram-reel] ffmpeg: ${binary} / コア数 ${cpus().length}, 空きメモリ ${Math.round(freemem() / 1048576)}MB, スレッド ${THREADS}`);
   const dir = await mkdtemp(join(tmpdir(), "reel-"));
   const startedAt = Date.now();
   try {
-    await Promise.all(scenes.map((scene, i) => writeFile(join(dir, `scene-${String(i).padStart(2, "0")}.jpg`), scene)));
-
-    const clips = planClips(seconds);
-    const names: string[] = [];
-    for (const [index, clip] of clips.entries()) {
-      const left = TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
-      if (left <= 0) throw new Error(`動画の組み立てが時間内に終わりませんでした(${index}/${clips.length}個めで、全体の上限を超えました)。`);
-      const name = `clip-${String(index).padStart(2, "0")}.mp4`;
-      const label = `クリップ ${index + 1}/${clips.length}(${clip.kind === "hold" ? `シーン${clip.scene + 1}の静止` : `シーン${clip.from + 1}→${clip.to + 1}の切り替え`})`;
-      const t = Date.now();
-      await run(binary, clipArgs(clip, name), { cwd: dir, timeoutMs: Math.min(STEP_TIMEOUT_MS, left), label });
-      console.log(`[instagram-reel] ${label}: ${Date.now() - t}ms`);
-      names.push(name);
-    }
-
-    await writeFile(join(dir, "list.txt"), names.map((n) => `file '${n}'`).join("\n") + "\n");
-    await run(binary, concatArgs("list.txt", "reel.mp4"), { cwd: dir, timeoutMs: Math.min(STEP_TIMEOUT_MS, Math.max(10_000, TOTAL_TIMEOUT_MS - (Date.now() - startedAt))), label: "クリップのつなぎ合わせ" });
-    return { video: await readFile(join(dir, "reel.mp4")), durationSec };
+    await Promise.all([
+      writeFile(join(dir, "base.jpg"), parts.base),
+      writeFile(join(dir, "badge.png"), parts.badge),
+      writeFile(join(dir, "hint.png"), parts.hint),
+      writeFile(join(dir, "star.png"), parts.star),
+    ]);
+    await run(binary, teaserArgs("reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て" });
+    console.log(`[instagram-reel] 組み立て: ${Date.now() - startedAt}ms`);
+    return { video: await readFile(join(dir, "reel.mp4")), durationSec: REEL_SECONDS };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

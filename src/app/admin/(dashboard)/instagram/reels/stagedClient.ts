@@ -3,10 +3,10 @@ import { createReelAction, getReelSceneCountAction, renderReelPagesAction, start
 
 // リールの動画づくりを、画面(ブラウザ)から、順に呼び出す。
 // Netlifyの関数は約60秒で打ち切られるため、
-//   ① リールを作る(記録だけ) → ② シーン画像を数枚ずつ、並行して描く → ③ 動画の組み立てを依頼する(バックグラウンド関数が、数十秒〜数分で組み立てる)
+//   ① リールを作る(記録だけ) → ② 部品の画像を数枚ずつ、並行して描く → ③ 動画の組み立てを依頼する(バックグラウンド関数が、数十秒〜数分で組み立てる)
 // の順に、別々の呼び出しで行う。③のあとの完成は、画面が状態を読み直して知る。
 
-/** 1回の呼び出しで描くシーンの数 */
+/** 1回の呼び出しで描く部品の数 */
 const SCENES_PER_CALL = 2;
 
 /** 失敗(例外・エラーの応答)したら、1回だけやり直す。一時的な混雑や、起動直後の遅さを吸収するため。 */
@@ -21,19 +21,19 @@ async function withOneRetry<T extends { ok: boolean }>(task: () => Promise<T>): 
   }
 }
 
-/** シーン画像をすべて描いて、動画の組み立てを始める。sceneCount は、シーンの総数(表紙+本編+まとめ)。 */
+/** 部品の画像をすべて描いて、動画の組み立てを始める。sceneCount は、シーンの総数(表紙+本編+まとめ)。 */
 export async function buildReelVideo(reelId: string, sceneCount: number, onProgress?: Progress): Promise<StepResult> {
   const chunks: { from: number; count: number }[] = [];
   for (let from = 0; from < sceneCount; from += SCENES_PER_CALL) chunks.push({ from, count: Math.min(SCENES_PER_CALL, sceneCount - from) });
 
   let done = 0;
-  onProgress?.(`シーン画像を作成中…(0/${sceneCount}枚)`);
+  onProgress?.(`部品の画像を作成中…(0/${sceneCount}個)`);
   const results = await Promise.all(
     chunks.map(async (chunk) => {
       const result = await withOneRetry(() => renderReelPagesAction({ id: reelId, ...chunk }));
       if (result.ok) {
         done += chunk.count;
-        onProgress?.(`シーン画像を作成中…(${done}/${sceneCount}枚)`);
+        onProgress?.(`部品の画像を作成中…(${done}/${sceneCount}個)`);
       }
       return result;
     })
@@ -60,7 +60,7 @@ export async function createReelWithVideo(postId: string, onProgress?: Progress)
   return { ok: true, id: created.id };
 }
 
-/** 既にあるリールの動画を、作り直す(シーン画像から)。 */
+/** 既にあるリールの動画を、作り直す(部品の画像から)。 */
 export async function rebuildReelVideo(reelId: string, onProgress?: Progress): Promise<StepResult> {
   let count;
   try {
