@@ -1,0 +1,10 @@
+【noteのタイトル欄に貼る候補】どれか1つを選んで貼り付けてください。
+
+案1：ConoHa WINGの停止で気づいた「単一障害点」。WordPressをやめてNext.js＋Netlifyに移行し、管理画面まで自作した話
+
+案2：脱WordPressはここまで楽になる。プラグインなしで記事管理・AI・SEO・SNSを回している自作管理画面を全公開
+
+案3：Netlify無料枠は本当に足りる？「Site not available」の罠まで正直に書く、個人ブログの脱WordPress移行録
+
+【元の記事ファイルの見出し（長め）】
+【脱WordPress実例】レンタルサーバー停止リスクから逃げて、Next.js＋Netlifyで「自作管理画面つきブログ」に移行した全記録
