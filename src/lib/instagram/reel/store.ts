@@ -3,20 +3,28 @@ import { prisma } from "@/lib/prisma";
 import { objectExistsInR2, putObjectToR2 } from "@/lib/r2";
 import { CAPTION_MAX_CHARS, countChars, normalizeCaption } from "../format";
 import { pickNextSlots } from "../schedule";
+import { parseScript } from "../script";
 import { getInstagramSettings } from "../settings";
 import { takenTimes, type ApproveResult } from "../store";
+import { buildReelCaption } from "./format";
 import { deleteKeys, loadReelTarget, sceneKey, stringList } from "./target";
+import { REEL_PARTS } from "./timeline";
 
-// リールの作成(元の投稿から)・シーン画像づくり・承認・投稿予定の保存まわり。動画の組み立ては build.ts、投稿そのものは publish.ts。
+// リールの作成(元の投稿から)・部品の画像づくり・承認・投稿予定の保存まわり。動画の組み立ては build.ts、投稿そのものは publish.ts。
 // 長い処理は、Netlifyの関数の時間制限(約60秒)を超えないよう、段階に分ける(カルーセルの画像づくりと同じ考え方):
-//   ① シーン画像を数枚ずつ(renderReelPages) → ② 記録して、動画の組み立てを始める(startVideoBuild) → ③ 動画の組み立て(バックグラウンド関数が build.ts を実行)
+//   ① 部品の画像を数枚ずつ(renderReelPages) → ② 記録して、動画の組み立てを始める(startVideoBuild) → ③ 動画の組み立て(バックグラウンド関数が build.ts を実行)
 
 /** 元の投稿から、リールを作る(1つの投稿に1本まで)。動画は、このあと別の呼び出しで作る。 */
 export async function createReel(postId: string): Promise<{ id: string; sceneCount: number }> {
-  const post = await prisma.instagramPost.findUnique({ where: { id: postId }, select: { id: true, caption: true, reel: { select: { id: true } } } });
+  const post = await prisma.instagramPost.findUnique({
+    where: { id: postId },
+    select: { id: true, status: true, script: true, article: { select: { title: true } }, reel: { select: { id: true } } },
+  });
   if (!post) throw new Error("元の投稿が見つかりませんでした。");
+  if (post.status !== "posted") throw new Error("リールは、フィードに投稿し終えた投稿から作ります。");
   if (post.reel) throw new Error("この投稿は、すでにリールを作成済みです。");
-  const created = await prisma.instagramReel.create({ data: { postId, caption: post.caption }, select: { id: true } });
+  const caption = buildReelCaption(post.article.title, parseScript(post.script)?.hashtags ?? []);
+  const created = await prisma.instagramReel.create({ data: { postId, caption }, select: { id: true } });
   const target = await loadReelTarget(created.id).catch(async (error) => {
     await prisma.instagramReel.delete({ where: { id: created.id } }).catch(() => undefined);
     throw error;
@@ -30,22 +38,35 @@ function assertEditable(status: string): void {
 }
 
 /**
- * シーン画像の一部(from から count 枚。0始まり)を描いて、R2へ置く。画面が、数枚ずつ、並行して呼び出す。
- * スライド画像を描く処理(render.tsx)を、リール用の設定で使い、縦長(1080×1920)に組み直す。
+ * 動画の部品(REEL_PARTS の順に、from から count 個。0始まり)を描いて、R2へ置く。画面が、数個ずつ、並行して呼び出す。
+ * 表紙は、スライド画像を描く処理(render.tsx)で描いて縦長(1080×1920)に組み直し、ポップアップなどは assets.tsx で描く。
  */
 export async function renderReelPages(reelId: string, from: number, count: number): Promise<void> {
   const target = await loadReelTarget(reelId);
   assertEditable(target.reel.status);
-  if (!Number.isInteger(from) || !Number.isInteger(count) || from < 0 || count < 1 || from >= target.sceneCount) throw new Error("描くシーンの指定が正しくありません。");
+  if (!Number.isInteger(from) || !Number.isInteger(count) || from < 0 || count < 1 || from >= target.sceneCount) throw new Error("描く部品の指定が正しくありません。");
   // 画像処理のライブラリは大きいので、実際に描くときだけ読み込む
-  const [{ renderSlides }, { composeScene }] = await Promise.all([import("../render"), import("./compose")]);
-  const slides = await renderSlides(target.script, target.options, { from, count: Math.min(count, target.sceneCount - from) });
-  const scenes = await Promise.all(slides.map((slide) => composeScene(slide)));
-  await Promise.all(scenes.map((body, i) => putObjectToR2(sceneKey(reelId, target.hash, from + i), body, "image/jpeg", "public, max-age=31536000, immutable")));
+  const [{ renderSlides }, { composeScene }, { renderReelAsset }] = await Promise.all([import("../render"), import("./compose"), import("./assets")]);
+  const last = Math.min(from + count, target.sceneCount);
+  await Promise.all(
+    Array.from({ length: last - from }, async (_, n) => {
+      const index = from + n;
+      const part = REEL_PARTS[index];
+      // base = 投稿の表紙を縦長に置いたもの(JPEG)、それ以外 = ポップアップなどの透明なPNG
+      let body: Buffer;
+      if (part === "base") {
+        const [cover] = await renderSlides(target.script, { ...target.options, onlyCover: true }, { from: 0, count: 1 });
+        body = await composeScene(cover);
+      } else {
+        body = await renderReelAsset(part);
+      }
+      await putObjectToR2(sceneKey(reelId, target.hash, index), body, part === "base" ? "image/jpeg" : "image/png", "public, max-age=31536000, immutable");
+    })
+  );
 }
 
 /**
- * シーン画像がすべて揃っているのを確かめて記録し、動画の組み立てを「作成中」にする(組み立て自体は、バックグラウンド関数が行う)。
+ * 部品の画像がすべて揃っているのを確かめて記録し、動画の組み立てを「作成中」にする(組み立て自体は、バックグラウンド関数が行う)。
  * 動画を作り直すので、投稿前のリールは、承認待ちに戻す(承認済みでも、新しい動画を見てから承認し直す)。
  */
 export async function startVideoBuild(reelId: string): Promise<void> {
@@ -55,14 +76,14 @@ export async function startVideoBuild(reelId: string): Promise<void> {
   const keys = Array.from({ length: target.sceneCount }, (_, i) => sceneKey(reelId, target.hash, i));
   const found = await Promise.all(keys.map((k) => objectExistsInR2(k).catch(() => false)));
   const missing = found.flatMap((ok, i) => (ok ? [] : [i + 1]));
-  if (missing.length > 0) throw new Error(`シーン画像の一部(${missing.join("・")}枚目)が作られていません。「動画を作る」を、もう一度押してください。`);
+  if (missing.length > 0) throw new Error(`部品の画像の一部(${missing.join("・")}個目)が作られていません。「動画を作る」を、もう一度押してください。`);
 
   const resetPost = target.reel.status === "posted" ? {} : { status: "draft", scheduledAt: null, creationId: null, attempts: 0, errorMessage: null };
   await prisma.instagramReel.update({
     where: { id: reelId },
     data: { sceneKeys: keys, sceneHash: target.hash, videoStatus: "building", videoStartedAt: new Date(), videoError: null, ...resetPost },
   });
-  // 古いシーン画像は、(残っていれば)消す
+  // 古い部品の画像は、(残っていれば)消す
   await deleteKeys(target.reel.sceneKeys.filter((k) => !keys.includes(k)));
 }
 
@@ -159,7 +180,7 @@ export async function revertReelToDraft(id: string): Promise<boolean> {
   return res.count > 0;
 }
 
-/** リール(動画・シーン画像も)を削除する。投稿済み・投稿中のものは、履歴として残すため削除できない。元の投稿は残る。 */
+/** リール(動画・部品の画像も)を削除する。投稿済み・投稿中のものは、履歴として残すため削除できない。元の投稿は残る。 */
 export async function deleteReel(id: string): Promise<boolean> {
   const reel = await prisma.instagramReel.findUnique({ where: { id }, select: { status: true, sceneKeys: true, videoKey: true } });
   if (!reel || reel.status === "posted" || reel.status === "publishing") return false;

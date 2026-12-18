@@ -56,24 +56,24 @@ export async function getReelSceneCountAction(id: string): Promise<ActionResult<
 
 const pagesSchema = z.object({ id: z.string().min(1).max(100), from: z.number().int().min(0).max(20), count: z.number().int().min(1).max(10) });
 
-/** シーン画像の一部(from から count 枚。0始まり)を描いて保存する。画面が、数枚ずつ、並行して呼び出す。 */
+/** 部品の画像の一部(from から count 枚。0始まり)を描いて保存する。画面が、数枚ずつ、並行して呼び出す。 */
 export async function renderReelPagesAction(input: z.input<typeof pagesSchema>): Promise<ActionResult> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
   const parsed = pagesSchema.safeParse(input);
-  if (!parsed.success) return { ok: false, error: "描くシーンの指定が正しくありません。" };
+  if (!parsed.success) return { ok: false, error: "描く部品の指定が正しくありません。" };
   const startedAt = Date.now();
   try {
     await renderReelPages(parsed.data.id, parsed.data.from, parsed.data.count);
-    console.log(`[instagram-reel] シーン画像を描きました(${parsed.data.from}〜+${parsed.data.count}枚, ${Date.now() - startedAt}ms)`);
+    console.log(`[instagram-reel] 部品の画像を描きました(${parsed.data.from}〜+${parsed.data.count}枚, ${Date.now() - startedAt}ms)`);
     return { ok: true };
   } catch (error) {
-    console.error("[instagram-reel] シーン画像の描画に失敗しました:", error);
-    return { ok: false, error: errorMessage(error, "シーン画像を作れませんでした。") };
+    console.error("[instagram-reel] 部品の画像の描画に失敗しました:", error);
+    return { ok: false, error: errorMessage(error, "部品の画像を作れませんでした。") };
   }
 }
 
 /**
- * シーン画像が揃ったことを記録して、動画の組み立てを始める。
+ * 部品の画像が揃ったことを記録して、動画の組み立てを始める。
  * 本番ではNetlifyのバックグラウンド関数(最大15分)で、ローカルではこのサーバーの中で組み立てる。完成は、画面が状態を読み直して知る。
  */
 export async function startReelVideoAction(id: string): Promise<ActionResult> {

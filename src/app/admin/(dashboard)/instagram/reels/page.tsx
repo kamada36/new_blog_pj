@@ -68,12 +68,12 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       },
     }),
     prisma.instagramPost.findMany({
-      where: { reel: null, status: { not: "skipped" } },
+      where: { reel: null, status: "posted" },
       orderBy: { createdAt: "desc" },
       take: CANDIDATES,
       select: { id: true, variant: true, status: true, article: { select: { title: true } } },
     }),
-    prisma.instagramPost.count({ where: { reel: null, status: { not: "skipped" } } }),
+    prisma.instagramPost.count({ where: { reel: null, status: "posted" } }),
   ]);
 
   const reels: ReelRow[] = rows.map((row) => {

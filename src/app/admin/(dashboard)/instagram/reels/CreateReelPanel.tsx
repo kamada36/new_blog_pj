@@ -42,11 +42,11 @@ export function CreateReelPanel({ candidates, total }: { candidates: ReelCandida
     <section className="rounded-2xl border border-border bg-surface p-4">
       <h2 className="text-sm font-bold">リールを作る</h2>
       <p className="mt-1 text-xs text-foreground-muted">
-        作ったスライド(台本)から、縦型の動画(リール)を作ります。表紙→本編→まとめの順に、1枚ずつ数秒ずつ見せる動画です(音声なし。BGM・ナレーションは、今後の追加を予定しています)。
+        フィードに投稿し終えた投稿の表紙に、「NEW!」「アップしました!」のポップアップが動く、約6秒の縦型の動画(リール)を作ります(音声なし。BGMは、今後の追加を予定しています)。
         動画ができたら、内容を確認して承認すると、設定した曜日・時間帯に、サイトが自動でInstagramへ投稿します。
       </p>
       {candidates.length === 0 ? (
-        <p className="mt-3 text-xs text-foreground-muted">リールにできる投稿は、ありません(すべてリールを作成済みです)。</p>
+        <p className="mt-3 text-xs text-foreground-muted">リールにできる投稿は、ありません(フィードに投稿済みで、まだリールを作っていない投稿が、ここに出ます)。</p>
       ) : (
         <ul className="mt-3 divide-y divide-border">
           {candidates.map((c) => (
@@ -54,7 +54,7 @@ export function CreateReelPanel({ candidates, total }: { candidates: ReelCandida
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold">{c.title}</p>
                 <p className="text-xs text-foreground-muted">
-                  {c.variantLabel} · スライドの状態: {c.statusLabel}
+                  {c.variantLabel} · フィード: {c.statusLabel}
                 </p>
               </div>
               <button type="button" disabled={busyId !== null} className={BUTTON} onClick={() => create(c.postId)}>

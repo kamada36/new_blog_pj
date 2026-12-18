@@ -17,7 +17,7 @@ import type { CompareSlide, InstagramScript, PointSlide, QaSlide, Speaker } from
  * **デザインを変えたら hash.ts の DESIGN_VERSION を増やす**(増やさないと、描き済みの古い画像が「最新」とみなされる)。
  */
 
-const COLOR = {
+export const COLOR = {
   base: "#fbefe5",
   surface: "#ffffff",
   foreground: "#2e2220",
@@ -44,7 +44,7 @@ const FETCH_TIMEOUT_MS = 8000;
 const fontCache = new Map<string, ArrayBuffer>();
 
 /** Googleフォントから、必要な文字だけを含む小さなフォントを取る。取れなければ例外(文字化けした画像を作らないため)。 */
-async function loadGoogleFont(family: string, weight: number, text: string): Promise<ArrayBuffer> {
+export async function loadGoogleFont(family: string, weight: number, text: string): Promise<ArrayBuffer> {
   const key = `${family}:${weight}:${text}`;
   const hit = fontCache.get(key);
   if (hit) return hit;

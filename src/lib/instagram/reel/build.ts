@@ -2,16 +2,16 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { getPublicUrl, putObjectToR2 } from "@/lib/r2";
 import { deleteKeys, loadReelTarget, videoKeyOf } from "./target";
-import { buildReelVideo } from "./video";
+import { buildTeaserVideo } from "./video";
 
-// 動画の組み立て(ffmpeg)。Netlifyのバックグラウンド関数(最大15分)から呼ぶ。シーン画像は、store.ts が先に作ってR2に置いておく。
+// 動画の組み立て(ffmpeg)。Netlifyのバックグラウンド関数(最大15分)から呼ぶ。部品の画像(表紙・ポップアップなど)は、store.ts が先に作ってR2に置いておく。
 
 const FETCH_TIMEOUT_MS = 30_000;
 
 async function downloadScene(key: string): Promise<Buffer> {
   const url = getPublicUrl(key);
   const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), cache: "no-store" });
-  if (!res.ok) throw new Error(`シーン画像を取得できませんでした(HTTP ${res.status}): ${url}`);
+  if (!res.ok) throw new Error(`部品の画像を取得できませんでした(HTTP ${res.status}): ${url}`);
   return Buffer.from(await res.arrayBuffer());
 }
 
@@ -25,11 +25,11 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
       return;
     }
     if (target.reel.sceneHash !== target.hash || target.reel.sceneKeys.length !== target.sceneCount) {
-      throw new Error("シーン画像が最新ではありません。「動画を作り直す」を、もう一度押してください。");
+      throw new Error("部品の画像が最新ではありません。「動画を作り直す」を、もう一度押してください。");
     }
 
-    const scenes = await Promise.all(target.reel.sceneKeys.map(downloadScene));
-    const { video, durationSec } = await buildReelVideo(scenes, target.seconds);
+    const [base, badge, hint, star] = await Promise.all(target.reel.sceneKeys.map(downloadScene));
+    const { video, durationSec } = await buildTeaserVideo({ base, badge, hint, star });
     const key = videoKeyOf(reelId, target.hash);
     await putObjectToR2(key, video, "video/mp4", "public, max-age=31536000, immutable");
 
