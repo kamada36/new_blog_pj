@@ -60,8 +60,7 @@ function statsText(s: { impressions: number; clicks: number; position: number | 
   return `表示${s.impressions}回・クリック${s.clicks}回・${s.position !== null ? `平均${s.position.toFixed(1)}位` : "順位なし"}`;
 }
 
-function toGrowthItem(r: GrowthRow, idBySlug: Map<string, string>): GrowthItem {
-  const edit = (slug: string) => `/admin/articles/${idBySlug.get(slug) ?? ""}`;
+function toGrowthItem(r: GrowthRow): GrowthItem {
   return {
     id: r.id,
     title: r.title,
@@ -71,12 +70,23 @@ function toGrowthItem(r: GrowthRow, idBySlug: Map<string, string>): GrowthItem {
     status: r.status,
     createdAt: formatDateTime(r.createdAt),
     summary: r.plan.summary,
-    additions: r.plan.additions,
-    outgoing: r.plan.outgoing.map((o) => ({ title: o.title, anchor: o.anchor, note: o.note, path: contentPath(o.slug) })),
-    incoming: r.plan.incoming.map((i) => ({ title: i.title, anchor: i.anchor, path: contentPath(i.slug), editPath: edit(i.slug) })),
     baseline: statsText(r.baseline),
     current: r.current ? statsText(r.current) : null,
     queries: r.baseline.queries.slice(0, 4).map((q) => q.query),
+    ops: r.plan.ops.map((o) => ({
+      id: o.id,
+      type: o.type,
+      state: o.state,
+      articleTitle: o.articleTitle,
+      articlePath: contentPath(o.articleSlug),
+      articleEditPath: `/admin/articles/${o.articleId}`,
+      markdown: o.markdown,
+      anchor: o.anchor,
+      context: o.context,
+      targetTitle: o.targetTitle,
+      reason: o.reason,
+      note: o.note,
+    })),
   };
 }
 
@@ -439,12 +449,12 @@ export default async function AdminOpsPage() {
       <section id="growth" className={`mt-6 ${CARD_CLASS}`}>
         <h2 className="font-display text-sm font-bold">成長のための改善プラン(表示回数を増やす)</h2>
         <p className="mt-1 text-[11px] text-foreground-muted">
-          検索で10〜40位あたりに出ている記事と、ほかの記事からのリンクが無い記事を選び、AIが「本文に追記したい内容」と「内部リンクの案」を作ります。
-          <strong className="text-foreground">記事は自動では変えません。</strong>内容を確認して、必要なものだけ、記事を編集して対応してください(対応したら「対応した」を押します)。
+          検索で10〜40位あたりに出ている記事と、ほかの記事からのリンクが無い記事を選び、AIが「本文に追記する節」と「内部リンク」の編集案を作ります。
+          <strong className="text-foreground">承認するまで、記事は変わりません。</strong>内容を確認して、チェックを入れたものだけ「選んだ編集を反映する」を押すと、記事の本文へ反映されます(反映後も「元に戻す」で戻せます)。
           {` 直近7日に作ったプラン: ${growth.usedThisWeek} / ${growth.weeklyCount}件・対応待ち: ${growth.open}件`}
         </p>
         <div className="mt-3">
-          <GrowthPanel weeklyCount={growth.weeklyCount} items={growth.rows.map((r) => toGrowthItem(r, growth.idBySlug))} />
+          <GrowthPanel weeklyCount={growth.weeklyCount} items={growth.rows.map(toGrowthItem)} />
         </div>
       </section>
 

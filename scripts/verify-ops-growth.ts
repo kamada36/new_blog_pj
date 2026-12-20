@@ -1,5 +1,5 @@
 /**
- * 成長のための改善プラン(順位10〜40位・リンクの無い記事を選ぶ・AIのプランの検証・週の上限・一時停止・対応/見送り・通知)の動作確認。
+ * 成長のための改善プラン(順位10〜40位・リンクの無い記事を選ぶ・AIの編集案の検証・週の上限・一時停止・記事への反映/元に戻す・見送り・通知)の動作確認。
  * AI・Discordの本物は呼ばず、AIの出力と fetch を差し替えて動かす。
  * 必ず「使い捨てのローカルDB」で実行すること(localhost 以外のDBなら実行を拒否する)。手順は verify-ops-collect.ts と同じ。
  *
@@ -35,7 +35,7 @@ async function main() {
   const cand = await import("../src/lib/ops/growth/candidates");
   const { generateGrowthPlan, pickSiblings } = await import("../src/lib/ops/growth/generate");
   const { runGrowthStep, validateGrowthWeeklyCount, saveGrowthWeeklyCount, getGrowthWeeklyCount } = await import("../src/lib/ops/growth/run");
-  const { loadGrowthOverview, resolveGrowthPlan } = await import("../src/lib/ops/growth/overview");
+  const { loadGrowthOverview } = await import("../src/lib/ops/growth/overview");
   const { buildGrowthMessage, sendGrowthResult } = await import("../src/lib/ops/discord/growth");
 
   // ── 純粋関数 ──
@@ -53,6 +53,44 @@ async function main() {
   assert.match(validateGrowthWeeklyCount(11) ?? "", /0〜10/);
   assert.match(validateGrowthWeeklyCount(1.5) ?? "", /0〜10/);
 
+  // ── 編集の処理(純粋関数) ──
+  const edits = await import("../src/lib/ops/growth/edits");
+  const doc = "## 見出し\n製造業からIT転職を考える人向けです。[詳しくは](/other/)を見てください。\n\n```\nIT転職 in code\n```\n\nhttps://example.com/IT転職\n\n## まとめ\nIT転職のまとめ。\n";
+  const linked1 = edits.applyLink(doc, "IT転職", "target");
+  assert.ok(linked1.ok);
+  if (linked1.ok) {
+    assert.ok(linked1.markdown.includes("製造業から[IT転職](/target/)を考える"), "最初の、リンクにできる場所だけ");
+    assert.equal(linked1.markdown.split("[IT転職](/target/)").length, 2, "1か所だけ");
+    assert.ok(linked1.markdown.includes("IT転職 in code") && !linked1.markdown.includes("[IT転職](/target/) in code"), "コードの中は避ける");
+    const undone = edits.undoLink(linked1.markdown, "IT転職", "target");
+    assert.ok(undone.ok && undone.markdown === doc, "リンクを戻すと、元の本文と同じ");
+    assert.equal(edits.applyLink(linked1.markdown, "考える", "target").ok, false, "すでにリンクがあれば、足さない");
+  }
+  assert.equal(edits.applyLink(doc, "詳しくは", "target").ok, false, "既存のリンクの文字の中は避ける");
+  assert.equal(edits.applyLink("## IT転職\n本文", "IT転職", "t").ok, false, "見出しの中は避ける");
+  assert.equal(edits.applyLink("[sc name=\"x\"] だけ", "sc", "t").ok, false, "ショートコードの中は避ける");
+  assert.equal(edits.findLinkable(doc, "ない語句"), null);
+  assert.match(edits.contextAround(doc, "IT転職") ?? "", /製造業から.*【IT転職】を考える/);
+  const sec = "## 未経験からの進め方\n\n段落です。";
+  const sec1 = edits.applySection(doc, sec);
+  assert.ok(sec1.ok && sec1.markdown.indexOf("## 未経験からの進め方") < sec1.markdown.indexOf("## まとめ"), "最後の「まとめ」の前に入る");
+  if (sec1.ok) {
+    assert.equal(edits.applySection(sec1.markdown, sec).ok, false, "同じ見出しは、二重に入れない");
+    const back = edits.undoSection(sec1.markdown, sec);
+    assert.ok(back.ok && back.markdown.trim() === doc.trim(), "節を戻すと、元の本文と同じ");
+  }
+  const noEnd = edits.applySection("## 見出し\n本文\n", sec);
+  assert.ok(noEnd.ok && noEnd.markdown.trimEnd().endsWith("段落です。"), "まとめが無ければ末尾へ");
+  const rel1 = edits.applyRelated("## 見出し\n本文\n", "記事A", "a");
+  assert.ok(rel1.ok && rel1.markdown.includes("## 関連記事\n\n- [記事A](/a/)"));
+  if (rel1.ok) {
+    const rel2 = edits.applyRelated(rel1.markdown, "記事B", "b");
+    assert.ok(rel2.ok && rel2.markdown.includes("- [記事A](/a/)\n- [記事B](/b/)"), "既存の関連記事の一覧に足す");
+    const r = edits.undoRelated(rel1.markdown, "記事A", "a");
+    assert.ok(r.ok && !r.markdown.includes("関連記事"), "最後の1件を戻すと、見出しも消える");
+  }
+  assert.equal(edits.applyRelated("[x](/a/)", "記事A", "a").ok, false);
+
   // ── DB ──
   await prisma.opsNotification.deleteMany();
   await prisma.opsGrowthPlan.deleteMany();
@@ -65,11 +103,11 @@ async function main() {
   const tag = await prisma.tag.upsert({ where: { slug: "ops-growth-tag" }, update: {}, create: { name: "成長", slug: "ops-growth-tag" } });
   const mk = (slug: string, title: string, body = "## 見出し\n本文です。", status = "published") =>
     prisma.article.create({ data: { title, slug, contentMarkdown: body, excerpt: "", status, publishedAt: new Date(), categoryId: category.id, authorId: user.id, tags: { connect: [{ id: tag.id }] } } });
-  const mid = await mk("mid", "順位15位の記事"); // 15位・表示多め
+  const mid = await mk("mid", "順位15位の記事", "## 見出し\n製造業からIT転職を考える人向けの本文です。\n\n## まとめ\nまとめの文です。"); // 15位・表示多め
   const low = await mk("low", "順位35位の記事"); // 35位
   const top = await mk("top", "上位の記事"); // 5位 → 対象外
   const tiny = await mk("tiny", "表示が少ない記事"); // 表示2回 → 対象外
-  const orphan = await mk("orphan", "リンクの無い記事");
+  const orphan = await mk("orphan", "リンクの無い記事", "## 見出し\n製造業のIT転職について触れます。\n\n## まとめ\nおわり");
   const linked = await mk("linked", "リンクされた記事", "## 見出し\n[順位15位](/mid/) [順位35位](/low/) [上位](/top/) [少ない](/tiny/) と、日本語は不要。");
   const linkedBack = await mk("linked-back", "さらにリンクされた記事", "[リンクされた](/linked/) [リンクの無い記事は無し]");
   const draft = await mk("draft-one", "下書きの記事", "本文", "draft");
@@ -117,24 +155,36 @@ async function main() {
   assert.ok(!sib.some((s) => s.slug === "mid"), "自分自身は含めない");
   assert.ok(sib.length <= 15);
   const prompts: string[] = [];
+  const sectionMd = "## 未経験からの進め方\n\n製造業の現場で身につけた段取りや改善の考え方は、IT職でも活かせます。まず求人で求められるスキルを書き出し、学習の順番を決めましょう。次に小さな制作物を作って、職務経歴書に具体的に書ける形にします。";
   const goodAi = async (_s: string, prompt: string) => {
     prompts.push(prompt);
     return JSON.stringify({
       summary: "検索意図は転職の具体策。事例が足りない。",
-      additions: [{ heading: "未経験からの進め方", reason: "検索語に答えるため", query: "製造業 IT転職" }],
-      outgoing: [{ slug: "orphan", anchor: "孤立した記事", note: "冒頭の下" }, { slug: "linked", anchor: "リンク済み" }, { slug: "no-such", anchor: "存在しない" }],
-      incoming: [{ slug: "orphan", anchor: "順位15位の記事" }, { slug: "linked", anchor: "すでにリンク済み" }, { slug: "ghost", anchor: "存在しない" }],
+      sections: [{ heading: "未経験からの進め方", reason: "検索語に答えるため", markdown: sectionMd }],
+      outgoing: [{ slug: "orphan", anchor: "IT転職" }, { slug: "linked", anchor: "本文にない語句" }, { slug: "no-such", anchor: "存在しない" }],
+      incoming: [{ slug: "orphan", anchor: "IT転職" }, { slug: "linked", anchor: "リンク済み" }, { slug: "ghost", anchor: "存在しない" }],
     });
   };
-  const plan = await generateGrowthPlan(midCand, mid.contentMarkdown, sib, goodAi);
+  const midArticle = { id: mid.id, title: mid.title, slug: mid.slug, contentMarkdown: mid.contentMarkdown };
+  const plan = await generateGrowthPlan(midCand, midArticle, sib, goodAi);
   assert.match(prompts[0], /平均15\.0位/);
   assert.match(prompts[0], /製造業 IT転職/);
-  assert.deepEqual(plan.outgoing.map((o) => o.slug), ["orphan", "linked"], "一覧にあるスラッグだけ(本文に未リンクのもの)");
-  assert.deepEqual(plan.incoming.map((o) => o.slug), ["orphan"], "存在しないスラッグと、すでにこの記事へリンクしている記事は除く");
-  assert.equal(plan.outgoing[0].title, "リンクの無い記事");
-  await assert.rejects(() => generateGrowthPlan(midCand, mid.contentMarkdown, sib, async () => "これはJSONではありません"), /読み取れませんでした/);
-  await assert.rejects(() => generateGrowthPlan(midCand, mid.contentMarkdown, sib, async () => JSON.stringify({ summary: "x", additions: [], outgoing: [{ slug: "no-such", anchor: "x" }], incoming: [] })), /使える改善プラン/);
-  await assert.rejects(() => generateGrowthPlan(midCand, mid.contentMarkdown, sib, async () => JSON.stringify({ summary: "" })), /形式/);
+  const types = plan.ops.map((o) => `${o.type}:${o.articleSlug}`);
+  assert.deepEqual(types, ["section:mid", "link:mid", "related:mid", "link:orphan"], "節・(語句が本文にあれば)リンク・(無ければ)関連記事・ほかの記事からのリンク");
+  assert.match(plan.ops[1].context ?? "", /【IT転職】/);
+  assert.equal(plan.ops[1].targetSlug, "orphan");
+  assert.ok(plan.ops.every((o) => o.state === "pending"));
+  assert.equal(new Set(plan.ops.map((o) => o.id)).size, plan.ops.length, "編集のidは重ならない");
+  assert.ok(!plan.ops.some((o) => o.targetSlug === "no-such" || o.articleSlug === "ghost"), "一覧に無いスラッグは捨てる");
+  assert.equal(plan.ops.find((o) => o.type === "link" && o.articleSlug === "orphan")?.targetSlug, "mid", "ほかの記事の本文から、この記事へ");
+  await assert.rejects(() => generateGrowthPlan(midCand, midArticle, sib, async () => "これはJSONではありません"), /読み取れませんでした/);
+  await assert.rejects(() => generateGrowthPlan(midCand, midArticle, sib, async () => JSON.stringify({ summary: "x", sections: [], outgoing: [{ slug: "no-such", anchor: "x" }], incoming: [] })), /使える編集案/);
+  await assert.rejects(() => generateGrowthPlan(midCand, midArticle, sib, async () => JSON.stringify({ summary: "" })), /形式/);
+  // URLを含む節は捨てる
+  await assert.rejects(
+    () => generateGrowthPlan(midCand, midArticle, sib, async () => JSON.stringify({ summary: "x", sections: [{ heading: "見出し", reason: "r", markdown: "## 見出し\n詳しくは https://example.com を見てください。".padEnd(120, "あ") }], outgoing: [], incoming: [] })),
+    /使える編集案/
+  );
 
   // ── 実行 ──
   assert.equal(await getGrowthWeeklyCount(), 3);
@@ -185,19 +235,88 @@ async function main() {
   assert.ok(run4.created.length >= 1, "1件の失敗で、全体を止めない");
   assert.equal(run4.status, "ok");
 
-  // ── 管理画面用の一覧と、対応/見送り ──
+  // ── 管理画面用の一覧 ──
+  await prisma.opsGrowthPlan.deleteMany({ where: { articleId: mid.id } });
+  await prisma.opsGrowthPlan.create({ data: { articleId: mid.id, kind: "position", plan: JSON.parse(JSON.stringify(plan)), baseline: { impressions: 84, clicks: 0, position: 15, queries: [] } } });
   const overview = await loadGrowthOverview();
   assert.ok(overview.rows.length >= 1);
   assert.equal(overview.weeklyCount, 10);
-  assert.ok(overview.idBySlug.size > 0);
-  const first = overview.rows[0];
-  assert.equal(await resolveGrowthPlan(first.id, "done"), true);
-  assert.equal(await resolveGrowthPlan(first.id, "dismissed"), false, "処理済みは変えられない");
-  assert.equal((await prisma.opsGrowthPlan.findUniqueOrThrow({ where: { id: first.id } })).status, "done");
-  assert.ok((await prisma.opsGrowthPlan.findUniqueOrThrow({ where: { id: first.id } })).resolvedAt);
-  // 作り直しの猶予: 「対応した」記事も、期間内は作り直さない
+  const target = overview.rows.find((r) => r.articleId === mid.id)!;
+  assert.ok(target.plan.ops.length >= 2);
+
+  // ── 反映・元に戻す ──
+  const { applyGrowthOps, revertGrowthOps } = await import("../src/lib/ops/growth/apply");
+  const originalMid = (await prisma.article.findUniqueOrThrow({ where: { id: mid.id } })).contentMarkdown;
+  const originalOrphan = (await prisma.article.findUniqueOrThrow({ where: { id: orphan.id } })).contentMarkdown;
+  const sectionOp = target.plan.ops.find((o) => o.type === "section")!;
+  const linkMidOp = target.plan.ops.find((o) => o.type === "link" && o.articleSlug === "mid")!;
+  const incomingOp = target.plan.ops.find((o) => o.type === "link" && o.articleSlug === "orphan")!;
+  const relatedOp = target.plan.ops.find((o) => o.type === "related")!;
+  // 選んだ編集だけ反映される(関連記事の編集は選ばない)
+  const applied = await applyGrowthOps(target.id, [sectionOp.id, linkMidOp.id, incomingOp.id]);
+  assert.ok(!("error" in applied));
+  if ("error" in applied) throw new Error(String(applied.error));
+  assert.equal(applied.applied, 3, JSON.stringify(applied.skipped));
+  const midAfter = (await prisma.article.findUniqueOrThrow({ where: { id: mid.id } })).contentMarkdown;
+  assert.ok(midAfter.includes("## 未経験からの進め方") && midAfter.indexOf("## 未経験からの進め方") < midAfter.indexOf("## まとめ"), "節が「まとめ」の前に入った");
+  assert.ok(midAfter.includes("[IT転職](/orphan/)"), "本文中の語句がリンクになった");
+  assert.ok(!midAfter.includes("関連記事"), "選ばなかった編集は反映されない");
+  assert.ok((await prisma.article.findUniqueOrThrow({ where: { id: orphan.id } })).contentMarkdown.includes("[IT転職](/mid/)"), "ほかの記事の本文にも反映");
+  let stored = await prisma.opsGrowthPlan.findUniqueOrThrow({ where: { id: target.id } });
+  assert.equal(stored.status, "open", "未反映の編集が残っていれば、対応待ちのまま");
+  const ops = (stored.plan as unknown as { ops: { id: string; state: string }[] }).ops;
+  assert.deepEqual(ops.map((o) => o.state), ["applied", "applied", "pending", "applied"]);
+  // 二重に反映しない
+  assert.equal(((await applyGrowthOps(target.id, [sectionOp.id])) as { applied: number }).applied, 0);
+  // 残りの編集を反映 → 全部処理済みになり、プランは「反映済み」
+  const rest = (await applyGrowthOps(target.id, [relatedOp.id])) as { applied: number };
+  assert.equal(rest.applied, 1);
+  stored = await prisma.opsGrowthPlan.findUniqueOrThrow({ where: { id: target.id } });
+  assert.equal(stored.status, "done");
+  assert.ok(stored.resolvedAt);
+  // 元に戻す: 本文が、反映前と一字一句同じに戻る
+  const reverted = (await revertGrowthOps(target.id, [sectionOp.id, linkMidOp.id, incomingOp.id, relatedOp.id])) as { applied: number; skipped: unknown[] };
+  assert.equal(reverted.applied, 4, JSON.stringify(reverted.skipped));
+  assert.equal((await prisma.article.findUniqueOrThrow({ where: { id: mid.id } })).contentMarkdown.trim(), originalMid.trim());
+  assert.equal((await prisma.article.findUniqueOrThrow({ where: { id: orphan.id } })).contentMarkdown.trim(), originalOrphan.trim());
+  // 反映後に人が編集していたら、その部分は戻さない・消さない
+  await prisma.opsGrowthPlan.update({ where: { id: target.id }, data: { status: "open" } });
+  const reApply = (await applyGrowthOps(target.id, [sectionOp.id])) as { applied: number };
+  assert.equal(reApply.applied, 0, "戻した編集(state=reverted)は、もう一度は反映されない");
+  // 本文が変わっていて、語句が見つからない編集は「反映できなかった」になる(ほかの編集は続ける)
+  await prisma.article.update({ where: { id: orphan.id }, data: { contentMarkdown: "## 見出し\n別の本文です。" } });
+  const fresh = await prisma.opsGrowthPlan.create({
+    data: {
+      articleId: mid.id,
+      kind: "position",
+      plan: {
+        summary: "テスト",
+        ops: [
+          { id: "a", type: "link", articleId: orphan.id, articleTitle: orphan.title, articleSlug: "orphan", anchor: "IT転職", targetSlug: "mid", targetTitle: mid.title, state: "pending" },
+          { id: "b", type: "section", articleId: mid.id, articleTitle: mid.title, articleSlug: "mid", markdown: "## テスト節\n\n本文です。", state: "pending" },
+        ],
+      },
+    },
+  });
+  const partial = (await applyGrowthOps(fresh.id, ["a", "b"])) as { applied: number; skipped: { id: string; reason: string }[] };
+  assert.equal(partial.applied, 1);
+  assert.deepEqual(partial.skipped.map((x) => x.id), ["a"]);
+  assert.match(partial.skipped[0].reason, /見つかりません/);
+  // 反映したあとに人が節を編集 → 元に戻せない(編集を消さない)
+  await prisma.article.update({ where: { id: mid.id }, data: { contentMarkdown: "## 全部書き換えた\n本文" } });
+  const noRevert = (await revertGrowthOps(fresh.id, ["b"])) as { applied: number; skipped: { reason: string }[] };
+  assert.equal(noRevert.applied, 0);
+  assert.match(noRevert.skipped[0].reason, /見つかりません/);
+  assert.equal((await prisma.article.findUniqueOrThrow({ where: { id: mid.id } })).contentMarkdown, "## 全部書き換えた\n本文", "人の編集は消さない");
+  // 見送り: 対応待ちのものだけ
+  const dismissable = await prisma.opsGrowthPlan.create({ data: { articleId: low.id, kind: "position", plan: { summary: "x", ops: [{ id: "a", type: "related", articleId: low.id, articleTitle: "t", articleSlug: "low", targetSlug: "mid", targetTitle: "m", state: "pending" }] } } });
+  const { dismissGrowthPlan } = await import("../src/lib/ops/growth/overview");
+  assert.equal(await dismissGrowthPlan(dismissable.id), true);
+  assert.equal(await dismissGrowthPlan(dismissable.id), false, "処理済みは変えられない");
+  assert.ok("error" in ((await applyGrowthOps(dismissable.id, ["a"])) as object), "見送りにしたものは反映できない");
+  // 作り直しの猶予: 反映・見送りしたあとも、期間内は作り直さない
   const again = await cand.findGrowthCandidates({ limit: 10 });
-  assert.ok(!again.some((c) => c.articleId === first.articleId), "対応後も、56日は作り直さない");
+  assert.ok(!again.some((c) => c.articleId === mid.id || c.articleId === low.id), "処理後も、56日は作り直さない");
 
   // ── Discord ──
   const summary = { status: "ok" as const, created: [{ id: "g1", articleId: mid.id, title: "順位15位の記事", kind: "position" as const }], errors: [] };

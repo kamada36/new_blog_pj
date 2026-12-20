@@ -11,9 +11,9 @@ const KIND_LABEL = { position: "順位を上げる余地あり", orphan: "内部
 
 export function buildGrowthMessage(summary: GrowthSummary, siteUrl: string): DiscordMessage {
   const lines = [
-    `成長のための改善プランを **${summary.created.length}件** 作りました(本文の追記・内部リンクの案。記事はまだ変わっていません)。`,
+    `成長のための改善プランを **${summary.created.length}件** 作りました(本文の追記・内部リンクの編集案まで用意済み。承認するまで、記事は変わりません)。`,
     ...summary.created.slice(0, 5).map((c) => `・「${clip(c.title, 36)}」(${KIND_LABEL[c.kind]})`),
-    "管理画面で、内容を確認して、対応するかを決めてください。",
+    "管理画面で内容を確認して、「選んだ編集を反映する」を押すと、記事に反映されます。",
   ];
   return enforceLimits({
     embeds: [{ title: "🌱 成長のための改善プラン", description: clip(lines.join("\n"), 1800), color: COLOR_INFO }],

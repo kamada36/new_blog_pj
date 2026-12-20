@@ -26,8 +26,6 @@ export interface GrowthOverview {
   usedThisWeek: number;
   open: number;
   rows: GrowthRow[];
-  /** プランに出てくる記事の、スラッグ → 記事ID(編集ページへのリンク用) */
-  idBySlug: Map<string, string>;
 }
 
 function parseBaseline(value: unknown): GrowthRow["baseline"] {
@@ -61,13 +59,11 @@ export async function loadGrowthOverview(now: Date = new Date(), limit = 30): Pr
       current: await currentStats(p.articleId),
     });
   }
-  const slugs = [...new Set(rows.flatMap((r) => [r.slug, ...r.plan.incoming.map((i) => i.slug), ...r.plan.outgoing.map((o) => o.slug)]))];
-  const found = await prisma.article.findMany({ where: { slug: { in: slugs } }, select: { id: true, slug: true } });
-  return { weeklyCount, usedThisWeek, open, rows, idBySlug: new Map(found.map((a) => [a.slug, a.id])) };
+  return { weeklyCount, usedThisWeek, open, rows };
 }
 
-/** プランを「対応した」または「見送り」にする。対応待ちのものだけ。 */
-export async function resolveGrowthPlan(id: string, status: "done" | "dismissed"): Promise<boolean> {
-  const res = await prisma.opsGrowthPlan.updateMany({ where: { id, status: "open" }, data: { status, resolvedAt: new Date() } });
+/** プランを「見送り」にする。対応待ちのものだけ(反映した編集は、そのまま残る。戻すときは、先に「元に戻す」)。 */
+export async function dismissGrowthPlan(id: string): Promise<boolean> {
+  const res = await prisma.opsGrowthPlan.updateMany({ where: { id, status: "open" }, data: { status: "dismissed", resolvedAt: new Date() } });
   return res.count > 0;
 }

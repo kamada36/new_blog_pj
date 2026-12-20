@@ -81,7 +81,7 @@ export async function runGrowthStep(options: { now?: Date; generate?: GenerateTe
     try {
       const article = all.find((a) => a.id === candidate.articleId);
       if (!article) continue;
-      const plan = await generateGrowthPlan(candidate, article.contentMarkdown, pickSiblings(article, all), generate);
+      const plan = await generateGrowthPlan(candidate, article, pickSiblings(article, all), generate);
       const row = await prisma.opsGrowthPlan.create({
         data: {
           articleId: candidate.articleId,
