@@ -188,13 +188,22 @@ export async function buildTeaserVideo(pattern: ReelPattern, parts: Record<strin
   const dir = await mkdtemp(join(tmpdir(), "reel-"));
   const startedAt = Date.now();
   try {
-    await Promise.all(
-      videoParts(pattern).map((p) => {
-        const body = parts[p.name];
-        if (!body) throw new Error(`部品「${p.name}」がありません。`);
-        return writeFile(join(dir, `${p.name}.${p.ext}`), body);
-      })
-    );
+    // 部品のファイル名(名前.拡張子。teaserArgs と同じ)。パスは、決まった文字列で書く(動的に組み立てると、ビルドが、プロジェクト全体を同梱対象にしてしまう)
+    const need = new Set(videoParts(pattern).map((p) => p.name));
+    const missing = [...need].filter((name) => !parts[name]);
+    if (missing.length > 0) throw new Error(`部品「${missing.join("・")}」がありません。`);
+    const put = (name: string, path: string) => (need.has(name) ? writeFile(path, parts[name]) : undefined);
+    await Promise.all([
+      put("cover", join(dir, "cover.jpg")),
+      put("paper", join(dir, "paper.jpg")),
+      put("card", join(dir, "card.png")),
+      put("note1", join(dir, "note1.png")),
+      put("note", join(dir, "note.png")),
+      put("label", join(dir, "label.png")),
+      put("head", join(dir, "head.png")),
+      put("main", join(dir, "main.png")),
+      put("sub", join(dir, "sub.png")),
+    ]);
     await run(binary, teaserArgs(pattern, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て" });
     console.log(`[instagram-reel] 組み立て: ${Date.now() - startedAt}ms`);
     return { video: await readFile(join(dir, "reel.mp4")), durationSec: REEL_SECONDS };

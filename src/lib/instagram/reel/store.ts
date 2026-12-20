@@ -5,7 +5,7 @@ import { CAPTION_MAX_CHARS, countChars, normalizeCaption } from "../format";
 import { pickNextSlots } from "../schedule";
 import { parseScript } from "../script";
 import { getInstagramSettings } from "../settings";
-import { takenTimes, type ApproveResult } from "../store";
+import { takenReelTimes, type ApproveResult } from "../store";
 import { buildReelCaption } from "./format";
 import { deleteKeys, loadReelTarget, sceneKey, stringList } from "./target";
 
@@ -14,7 +14,7 @@ import { deleteKeys, loadReelTarget, sceneKey, stringList } from "./target";
 //   ① 部品の画像を数枚ずつ(renderReelPages) → ② 記録して、動画の組み立てを始める(startVideoBuild) → ③ 動画の組み立て(バックグラウンド関数が build.ts を実行)
 
 /** 元の投稿から、リールを作る(1つの投稿に1本まで)。動画は、このあと別の呼び出しで作る。 */
-export async function createReel(postId: string): Promise<{ id: string; sceneCount: number }> {
+export async function createReel(postId: string, options: { auto?: boolean } = {}): Promise<{ id: string; sceneCount: number }> {
   const post = await prisma.instagramPost.findUnique({
     where: { id: postId },
     select: { id: true, status: true, script: true, article: { select: { title: true } }, reel: { select: { id: true } } },
@@ -23,7 +23,7 @@ export async function createReel(postId: string): Promise<{ id: string; sceneCou
   if (post.status !== "posted") throw new Error("リールは、フィードに投稿し終えた投稿から作ります。");
   if (post.reel) throw new Error("この投稿は、すでにリールを作成済みです。");
   const caption = buildReelCaption(post.article.title, parseScript(post.script)?.hashtags ?? []);
-  const created = await prisma.instagramReel.create({ data: { postId, caption }, select: { id: true } });
+  const created = await prisma.instagramReel.create({ data: { postId, caption, auto: options.auto === true }, select: { id: true } });
   const target = await loadReelTarget(created.id).catch(async (error) => {
     await prisma.instagramReel.delete({ where: { id: created.id } }).catch(() => undefined);
     throw error;
@@ -130,7 +130,7 @@ export async function approveReels(ids: string[]): Promise<ApproveResult> {
   }
   if (ok.length === 0) return { approved: 0, rejected };
 
-  const taken = await takenTimes([], ok);
+  const taken = await takenReelTimes(ok);
   const slots = pickNextSlots({ weekdays: settings.weekdays, frame: settings.frame, taken, now: new Date() }, ok.length);
   for (const id of ok.slice(slots.length)) rejected.push({ id, reason: "投稿できる日が見つかりませんでした(設定の曜日・時間帯を確認してください)。" });
   const updates = ok.slice(0, slots.length).map((id, i) => ({ id, at: slots[i] }));

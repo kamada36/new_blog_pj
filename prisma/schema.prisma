@@ -493,6 +493,8 @@ model InstagramReel {
   durationSec    Float?
   videoError     String?
   videoStartedAt DateTime?
+  /// 投稿のあと自動で作ったリール(動画ができたら、自動で承認する)
+  auto           Boolean       @default(false)
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -539,6 +541,14 @@ model InstagramSetting {
   footerText       String?
   /// キャプションの末尾に付ける、記事への案内文({title} が記事のタイトルになる)
   captionGuide     String?
+
+  // ─── リールの自動作成(フィード投稿の少しあとに、告知リールを自動で作って投稿する) ───
+  /// 自動作成するか
+  reelAuto        Boolean   @default(false)
+  /// フィード投稿から、リールを投稿するまでの時間(時間)。投稿できる時間帯(8〜22時)を外れるときは、翌朝にずらす
+  reelDelayHours  Int       @default(3)
+  /// リールを、フィードにも表示するか(Instagramの share_to_feed)
+  reelShareToFeed Boolean   @default(true)
 }
 
 // ─── 運用の自動化(Search Console・GA4の日次スナップショット) ────────────────────────────────
@@ -670,7 +680,7 @@ model OpsSocialMetricDaily {
   /// サイト側の投稿ID(InstagramPost の id、SnsPost の id)。紐づかなければ null
   postRef    String?
   articleId  String?
-  /// "carousel"(Instagramのカルーセル) | "main"(X・Threadsのメイン投稿) | "reply"(リンクを載せた返信)
+  /// "carousel"(Instagramのカルーセル) | "reel"(Instagramのリール) | "main"(X・Threadsのメイン投稿) | "reply"(リンクを載せた返信)
   kind       String   @default("main")
   postedAt   DateTime?
   views      Int      @default(0)
@@ -680,6 +690,8 @@ model OpsSocialMetricDaily {
   reposts    Int      @default(0)
   saves      Int      @default(0)
   shares     Int      @default(0)
+  /// リールの平均視聴時間(ミリ秒)。リール以外は0
+  avgWatchMs Int      @default(0)
   updatedAt  DateTime @default(now()) @updatedAt
 
   @@id([platform, externalId, date])

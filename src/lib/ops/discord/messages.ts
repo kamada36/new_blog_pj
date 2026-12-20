@@ -2,7 +2,7 @@ import { contentPath } from "@/lib/slug";
 import type { NearMissQuery, OpsReport, Totals } from "../report";
 import { MODE_LABEL } from "../optimize/settings";
 import type { OptimizeOverview } from "../optimize/overview";
-import { engagementOf, PLATFORM_LABEL, type SocialReport } from "../social/report";
+import { engagementOf, PLATFORM_LABEL, type ReelSummary, type SocialReport } from "../social/report";
 
 // Discordに送るメッセージの組み立て(純粋な関数。送信はしない)。
 // Discordの制限: 埋め込み(embed)は1メッセージ10個まで・全体で6000文字まで、タイトル256・説明4096・項目25個(名前256・値1024)。
@@ -180,6 +180,13 @@ export function buildWeeklyReport(input: WeeklyReportInput): DiscordMessage {
   return enforceLimits({ embeds: [summary, highlights, ...(socialEmbed ? [socialEmbed] : []), ...(optimizeEmbed ? [optimizeEmbed] : []), traffic], components: adminLink(siteUrl, "管理画面で詳しく見る"), flags: FLAG_SILENT });
 }
 
+/** リールの1行: 本数・1本あたりの閲覧(フィードの1投稿あたりと比べる)・平均視聴時間。 */
+export function reelLine(reels: ReelSummary): string {
+  const feed = reels.feedAvgViews28 === null ? "" : `(フィード1投稿あたり ${reels.feedAvgViews28.toLocaleString()})`;
+  const watch = reels.avgWatchSec === null ? "" : `・平均視聴 ${reels.avgWatchSec}秒(${reels.watchRatePercent}%)`;
+  return `• 🎞 **リール** 投稿${reels.count7}件(28日で${reels.count28}件)・1本あたり閲覧 ${reels.avgViews28.toLocaleString()}${feed}${watch}`;
+}
+
 /** SNS(Instagram・Threads・X)の、直近7日の投稿数・反応と、閲覧の多い投稿。 */
 export function buildSocialEmbed(social: SocialReport, siteUrl: string): DiscordEmbed {
   const lines = social.platforms.map((p) => {
@@ -187,6 +194,7 @@ export function buildSocialEmbed(social: SocialReport, siteUrl: string): Discord
     const followers = p.followers === null ? "" : ` / フォロワー ${p.followers.toLocaleString()}${p.followersDelta7 === null ? "" : `(前週比 ${p.followersDelta7 > 0 ? "🟢 +" : p.followersDelta7 < 0 ? "🔴 " : "±"}${p.followersDelta7})`}`;
     return `• **${label}** 投稿${p.posts7}件(28日で${p.posts28}件)・閲覧 ${p.views7.toLocaleString()}・反応 ${p.engagement7.toLocaleString()}${followers}`;
   });
+  if (social.reels) lines.push(reelLine(social.reels));
   const best = social.topPosts[0];
   const fields = best
     ? [

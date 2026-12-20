@@ -60,7 +60,8 @@ export async function publishReel(reelId: string, budgetMs: number): Promise<Pub
     // 1. リールのコンテナを作る(すでにあれば、続きから)
     let creationId = reel.creationId;
     if (!creationId) {
-      creationId = await createReelContainer(userId, token, { videoUrl: reel.videoUrl, caption: reel.caption, coverUrl: reel.coverUrl ?? undefined });
+      const setting = await prisma.instagramSetting.findUnique({ where: { id: "default" }, select: { reelShareToFeed: true } });
+      creationId = await createReelContainer(userId, token, { videoUrl: reel.videoUrl, caption: reel.caption, coverUrl: reel.coverUrl ?? undefined, shareToFeed: setting?.reelShareToFeed ?? true });
       await prisma.instagramReel.update({ where: { id: reelId }, data: { creationId } });
     }
 

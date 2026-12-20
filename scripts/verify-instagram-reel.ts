@@ -38,6 +38,11 @@ async function main() {
   const { REEL_SECONDS } = await import("../src/lib/instagram/reel/timeline");
   const { lookFor } = await import("../src/lib/instagram/reel/patterns");
   const { buildReelCaption } = await import("../src/lib/instagram/reel/format");
+  const { pickAutoReelTime } = await import("../src/lib/instagram/reel/autoSchedule");
+  const { runReelAutoTick } = await import("../src/lib/instagram/reel/auto");
+  const { reelAutoToken, REEL_AUTO_TOKEN_ID } = await import("../src/lib/instagram/reel/autoTrigger");
+  const { verifyJobToken } = await import("../src/lib/ai/jobs/token");
+  const { takenReelTimes } = await import("../src/lib/instagram/store");
   const bundled = Boolean(process.env.REEL_BUNDLE);
   const reelBackground = (await import(bundled ? "../netlify/functions/instagram-reel-background.mjs" : "../netlify/functions-src/instagram-reel-background")).default as (req: Request) => Promise<void>;
   const { reelToken } = await import("../src/lib/instagram/reel/dispatch");
@@ -159,15 +164,10 @@ async function main() {
     assert.equal(afterApprove.status, "approved");
     assert.ok(afterApprove.scheduledAt && afterApprove.scheduledAt.getTime() > Date.now());
 
-    // 承認済みのカルーセルと同じ日には、入らない(1日1投稿の枠は、カルーセルとリールで共有)
-    const second = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 2, script, caption: "2本目" } });
-    const { approvePosts } = await import("../src/lib/instagram/store");
-    await prisma.instagramPost.update({ where: { id: second.id }, data: { slideUrls: ["https://x/1.jpg", "https://x/2.jpg"] } });
-    void approvePosts; // 画像が最新ではないため、ここでは承認しない(枠の共有は、takenTimes がリールを数えることで確認する)
+    // リールの枠は、カルーセルの枠とは別(リールの予定日時は、リールの枠だけに数えられる)
     const { takenTimes } = await import("../src/lib/instagram/store");
-    const taken = await takenTimes([]);
-    assert.ok(taken.some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "リールの予定日時が、埋まった日時に数えられる");
-    await prisma.instagramPost.delete({ where: { id: second.id } });
+    assert.ok(!(await takenTimes([])).some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "リールの予定は、カルーセルの枠に数えない");
+    assert.ok((await takenReelTimes([])).some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "リールの予定は、リールの枠に数える");
 
     // ── 定期実行 → バックグラウンド関数 → 投稿 ──
     await prisma.instagramReel.update({ where: { id: created.id }, data: { scheduledAt: new Date(Date.now() - 60_000) } });
@@ -216,6 +216,90 @@ async function main() {
     assert.equal(await deleteReel(created.id), true);
     assert.equal(await prisma.instagramReel.count(), 0);
     assert.equal(await prisma.instagramPost.count(), 2, "元の投稿は残る");
+    // ── 自動作成(第2段階) ──
+    const jst = (iso: string) => new Date(iso + "+09:00");
+    const jstHour = (d: Date) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tokyo", hour: "2-digit", hour12: false }).format(d));
+    {
+      // 投稿予定の日時: 3時間後(時間帯内)/ 夜は翌朝 / 早朝はその日の朝 / 間に合わなければ、いまから10分後
+      const base = { delayHours: 3, random: () => 0.5 };
+      assert.equal(pickAutoReelTime({ ...base, postedAt: jst("2026-12-21T12:00:00"), now: jst("2026-12-21T12:05:00") }).getTime(), jst("2026-12-21T15:00:00").getTime());
+      const night = pickAutoReelTime({ ...base, postedAt: jst("2026-12-21T20:30:00"), now: jst("2026-12-21T20:40:00") });
+      assert.equal(night.getTime(), jst("2026-12-22T09:00:00").getTime(), "夜は、翌朝の8〜10時(乱数0.5なら9時)");
+      const early = pickAutoReelTime({ ...base, postedAt: jst("2026-12-21T02:00:00"), now: jst("2026-12-21T02:10:00") });
+      assert.equal(early.getTime(), jst("2026-12-21T09:00:00").getTime(), "早朝は、その日の朝");
+      assert.equal(pickAutoReelTime({ ...base, postedAt: jst("2026-12-21T10:00:00"), now: jst("2026-12-21T15:00:00") }).getTime(), jst("2026-12-21T15:10:00").getTime(), "間に合わなければ、いまから10分後");
+      assert.equal(pickAutoReelTime({ delayHours: 99, postedAt: jst("2026-12-21T08:00:00"), now: jst("2026-12-21T08:01:00"), random: () => 0 }).getTime(), jst("2026-12-21T20:00:00").getTime(), "時間は12時間まで(99を指定しても、8:00の12時間後の20:00)");
+
+      // 確認用のトークン
+      assert.ok(verifyJobToken(REEL_AUTO_TOKEN_ID, reelAutoToken()));
+      assert.ok(!verifyJobToken(REEL_AUTO_TOKEN_ID, "bad"));
+
+      const dispatched: string[] = [];
+      const dispatchBuild = async (id: string) => {
+        dispatched.push(id);
+        await executeVideoBuild(id);
+      };
+      const nowMs = Date.now();
+      // 前の確認で使った投稿は、対象外(24時間より前)にしておく
+      await prisma.instagramPost.update({ where: { id: post.id }, data: { postedAt: new Date(nowMs - 48 * 60 * 60 * 1000) } });
+      const freshPost = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 5, script, caption: "自動用", status: "posted", postedAt: new Date(nowMs - 30 * 60 * 1000) } });
+      const oldPost = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 6, script, caption: "古い投稿", status: "posted", postedAt: new Date(nowMs - 30 * 60 * 60 * 1000) } });
+      const draftOnly = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 7, script, caption: "未投稿" } });
+
+      // 設定がオフなら、何もしない
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: false } });
+      assert.equal((await runReelAutoTick({ dispatchBuild })).kind, "disabled");
+      assert.equal(dispatched.length, 0);
+
+      // オンにすると、直近に投稿した1件だけが、リールになる(古い投稿・未投稿は対象外)
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: true, reelDelayHours: 3 } });
+      const t3 = Date.now();
+      const tick = await runReelAutoTick({ dispatchBuild });
+      assert.equal(tick.kind, "started", JSON.stringify(tick));
+      console.log(`自動作成: ${Date.now() - t3}ms`);
+      assert.equal(dispatched.length, 1);
+      const autoReel = await prisma.instagramReel.findUniqueOrThrow({ where: { postId: freshPost.id } });
+      assert.equal(autoReel.auto, true);
+      assert.equal(autoReel.videoStatus, "ready", `動画の状態: ${autoReel.videoStatus} ${autoReel.videoError ?? ""}`);
+      assert.match(autoReel.caption, /フィードの投稿をチェック/);
+      keys.push(...(autoReel.sceneKeys as string[]), autoReel.videoKey!);
+      // 動画ができたら、自動で承認され、フィード投稿の3時間後(時間帯の外なら、翌朝)が予定になる
+      assert.equal(autoReel.status, "approved");
+      assert.ok(autoReel.scheduledAt);
+      const wanted = new Date(freshPost.postedAt!.getTime() + 3 * 60 * 60 * 1000);
+      const sched = autoReel.scheduledAt!;
+      if (jstHour(wanted) >= 8 && jstHour(wanted) < 22 && wanted.getTime() > nowMs + 10 * 60 * 1000) assert.equal(sched.getTime(), wanted.getTime(), "3時間後");
+      else assert.ok(jstHour(sched) >= 8 && jstHour(sched) < 22, "時間帯の中");
+      assert.ok(sched.getTime() >= nowMs + 9 * 60 * 1000, "いまより先");
+      assert.equal(await prisma.instagramReel.count({ where: { postId: { in: [oldPost.id, draftOnly.id] } } }), 0);
+
+      // もう対象が無いので、2回目は何もしない
+      assert.equal((await runReelAutoTick({ dispatchBuild })).kind, "none");
+      assert.equal(dispatched.length, 1);
+
+      // 設定が、作っている間にオフになったら、承認しない(承認待ちのまま)
+      await prisma.instagramPost.update({ where: { id: oldPost.id }, data: { postedAt: new Date() } });
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: true } });
+      const second = await runReelAutoTick({
+        dispatchBuild: async (id) => {
+          await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: false } });
+          await executeVideoBuild(id);
+        },
+      });
+      assert.equal(second.kind, "started");
+      const secondReel = await prisma.instagramReel.findUniqueOrThrow({ where: { postId: oldPost.id } });
+      keys.push(...(secondReel.sceneKeys as string[]), ...(secondReel.videoKey ? [secondReel.videoKey] : []));
+      assert.equal(secondReel.videoStatus, "ready");
+      assert.equal(secondReel.status, "draft", "設定がオフなら、自動承認しない");
+
+      // share_to_feed の設定が、投稿の依頼に反映される
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelShareToFeed: false } });
+      await prisma.instagramReel.update({ where: { id: autoReel.id }, data: { scheduledAt: new Date(Date.now() - 60_000), creationId: null } });
+      igCalls.length = 0;
+      assert.equal((await publishReel(autoReel.id, 12 * 60_000)).kind, "posted");
+      assert.equal(igCalls.find((c) => c.path === "ig-user-1/media")!.body.share_to_feed, "false");
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelShareToFeed: true } });
+    }
     console.log("すべて成功しました。");
   } finally {
     await Promise.allSettled(keys.map((k) => deleteFileFromR2(k)));

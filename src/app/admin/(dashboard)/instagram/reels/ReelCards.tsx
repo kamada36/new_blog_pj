@@ -30,6 +30,8 @@ export interface ReelRow {
   durationSec: number | null;
   /** 動画の見せ方(パターン)の名前 */
   lookLabel: string;
+  /** 投稿のあと、自動で作ったリール */
+  auto: boolean;
   /** 動画が、いまの台本・設定と合っていない(動画の作り直しが必要) */
   stale: boolean;
   caption: string;
@@ -158,6 +160,7 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
           <div className="flex flex-wrap items-center gap-2">
             <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${STATUS_CLASS[status]}`}>{IG_STATUS_LABELS[status]}</span>
             <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-bold text-accent-dark">リール</span>
+            {reel.auto && <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">自動作成</span>}
             <span className="text-xs text-foreground-muted">{reel.variantLabel}</span>
             {building && <span className="text-xs font-semibold text-accent-dark">動画を作成中…</span>}
           </div>
