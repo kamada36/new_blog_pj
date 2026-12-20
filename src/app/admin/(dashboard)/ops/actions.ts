@@ -8,6 +8,9 @@ import { prisma } from "@/lib/prisma";
 import { purgeCloudflareHtmlAfterResponse } from "@/lib/revalidateSite";
 import { applyProposal, rejectProposal, revertProposal } from "@/lib/ops/optimize/apply";
 import { isOptimizeMode, updateOptimizeSettings } from "@/lib/ops/optimize/settings";
+import { dismissGrowthPlan } from "@/lib/ops/growth/overview";
+import { applyGrowthOps, revertGrowthOps, type GrowthApplyResult } from "@/lib/ops/growth/apply";
+import { saveGrowthWeeklyCount, validateGrowthWeeklyCount } from "@/lib/ops/growth/run";
 import { createCollectRun, RunAlreadyActiveError } from "@/lib/ops/collect";
 import { dispatchCollectRun } from "@/lib/ops/start";
 import { registerCommands } from "@/lib/ops/discord/api";
@@ -116,4 +119,53 @@ export async function proposalAction(input: { id: string; action: "apply" | "rej
   revalidatePath("/admin/ops");
   if (result.ok && input.action !== "reject") purgeCloudflareHtmlAfterResponse();
   return result;
+}
+
+// ─── 成長のための改善プラン ──────────────────────────────────────────────────
+
+/** 改善プランを「見送り」にする(記事は変更しない)。 */
+export async function dismissGrowthAction(input: { id: string }): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  if (typeof input.id !== "string" || !input.id) return { ok: false, error: "操作の指定が正しくありません。" };
+  const changed = await dismissGrowthPlan(input.id);
+  if (!changed) return { ok: false, error: "このプランは、すでに処理済みか、見つかりませんでした。" };
+  revalidatePath("/admin/ops");
+  return { ok: true };
+}
+
+type GrowthEditResult = { ok: true; applied: number; skipped: string[] } | { ok: false; error: string };
+
+function toEditResult(result: GrowthApplyResult | { error: string }): GrowthEditResult {
+  if ("error" in result) return { ok: false, error: result.error };
+  return { ok: true, applied: result.applied, skipped: result.skipped.map((s) => s.reason) };
+}
+
+/** 選んだ編集案を、記事の本文へ反映する(1件ずつ、いまの本文に対して適用する)。 */
+export async function applyGrowthAction(input: { id: string; opIds: string[] }): Promise<GrowthEditResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  if (typeof input.id !== "string" || !input.id || !Array.isArray(input.opIds) || input.opIds.length === 0) return { ok: false, error: "反映する編集を選んでください。" };
+  const result = await applyGrowthOps(input.id, input.opIds.filter((x) => typeof x === "string"));
+  revalidatePath("/admin/ops");
+  if (!("error" in result) && result.applied > 0) purgeCloudflareHtmlAfterResponse();
+  return toEditResult(result);
+}
+
+/** 反映した編集を、元に戻す(反映した内容が、本文にそのまま残っているものだけ)。 */
+export async function revertGrowthAction(input: { id: string; opIds: string[] }): Promise<GrowthEditResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  if (typeof input.id !== "string" || !input.id || !Array.isArray(input.opIds) || input.opIds.length === 0) return { ok: false, error: "元に戻す編集を選んでください。" };
+  const result = await revertGrowthOps(input.id, input.opIds.filter((x) => typeof x === "string"));
+  revalidatePath("/admin/ops");
+  if (!("error" in result) && result.applied > 0) purgeCloudflareHtmlAfterResponse();
+  return toEditResult(result);
+}
+
+/** 改善プランを、1週間(直近7日)に作る数を保存する(0なら作らない)。 */
+export async function saveGrowthCountAction(input: { count: number }): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const invalid = validateGrowthWeeklyCount(input.count);
+  if (invalid) return { ok: false, error: invalid };
+  await saveGrowthWeeklyCount(input.count);
+  revalidatePath("/admin/ops");
+  return { ok: true };
 }
