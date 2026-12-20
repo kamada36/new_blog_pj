@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { IG_STATUS_LABELS, igVariantLabel, isIgStatus } from "@/lib/instagram/format";
 import { resolveRenderOptions } from "@/lib/instagram/options";
+import { lookFor } from "@/lib/instagram/reel/patterns";
 import { expectedReelHash } from "@/lib/instagram/reel/target";
 import { expireStaleBuilds } from "@/lib/instagram/reel/store";
 import { VIDEO_BUILD_STALE_MS } from "@/lib/instagram/reel/format";
@@ -89,8 +90,9 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       videoUrl: row.videoUrl,
       coverUrl: row.coverUrl,
       durationSec: row.durationSec,
+      lookLabel: lookFor(row.id).pattern.label,
       /** 台本・設定が変わったのに、動画が作り直されていない */
-      stale: !script || row.videoHash !== expectedReelHash(script, options),
+      stale: !script || row.videoHash !== expectedReelHash(row.id, script, options),
       caption: row.caption,
       scheduledLabel: row.scheduledAt ? formatJst(row.scheduledAt) : null,
       scheduledInput: row.scheduledAt ? toJstInputValue(row.scheduledAt) : "",

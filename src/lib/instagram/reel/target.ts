@@ -5,14 +5,16 @@ import { scriptRenderHash } from "../hash";
 import { resolveRenderOptions, type RenderOptions } from "../options";
 import { parseScript, type InstagramScript } from "../script";
 import { loadContentSettings } from "../settings";
-import { REEL_PART_COUNT, REEL_PARTS, reelHash } from "./timeline";
+import { lookFor, type ReelLook } from "./patterns";
+import { reelHash } from "./timeline";
 
 // リールの動画づくり・投稿に必要なもの(台本・見た目の設定・ハッシュ)を、リールから読み取る。
 // 動画は、元の投稿の台本から作る。台本・見た目の設定・デザインの版のどれかが変われば、ハッシュが変わり、動画は「最新ではない」と判定される。
 
 /** R2のキー。台本・見た目が同じなら同じキーになる(同じ内容を何度作っても、上書きになるだけ) */
 export function sceneKey(reelId: string, hash: string, index: number): string {
-  return `instagram/reel/${reelId}/${hash}-${REEL_PARTS[index]}.${index === 0 ? "jpg" : "png"}`;
+  const part = lookFor(reelId).pattern.parts[index];
+  return `instagram/reel/${reelId}/${hash}-${part.name}.${part.ext}`;
 }
 
 export function videoKeyOf(reelId: string, hash: string): string {
@@ -24,8 +26,8 @@ export function stringList(value: unknown): string[] {
 }
 
 /** いまの台本・見た目の設定での、シーン・動画のハッシュ(一覧で「動画が最新か」を判定するために、DBを読まずに計算する) */
-export function expectedReelHash(script: InstagramScript, options: RenderOptions): string {
-  return reelHash(scriptRenderHash(script, options));
+export function expectedReelHash(reelId: string, script: InstagramScript, options: RenderOptions): string {
+  return reelHash(scriptRenderHash(script, options), lookFor(reelId).key);
 }
 
 export interface ReelTarget {
@@ -42,6 +44,8 @@ export interface ReelTarget {
   script: InstagramScript;
   /** リール用に描く設定(「スワイプして…」を出さない) */
   options: RenderOptions;
+  /** このリールの見せ方(パターン)と文言(リールのIDから決まる) */
+  look: ReelLook;
   /** いまの台本・設定での、シーン・動画のハッシュ */
   hash: string;
   sceneCount: number;
@@ -70,8 +74,9 @@ export async function loadReelTarget(reelId: string): Promise<ReelTarget> {
     reel: { id: reel.id, postId: reel.postId, status: reel.status, videoStatus: reel.videoStatus, sceneKeys: stringList(reel.sceneKeys), sceneHash: reel.sceneHash, videoHash: reel.videoHash, videoKey: reel.videoKey },
     script,
     options: { ...options, reel: true },
-    hash: expectedReelHash(script, options),
-    sceneCount: REEL_PART_COUNT,
+    look: lookFor(reel.id),
+    hash: expectedReelHash(reel.id, script, options),
+    sceneCount: lookFor(reel.id).pattern.parts.length,
   };
 }
 

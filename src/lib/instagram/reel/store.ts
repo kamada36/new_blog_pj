@@ -8,7 +8,6 @@ import { getInstagramSettings } from "../settings";
 import { takenTimes, type ApproveResult } from "../store";
 import { buildReelCaption } from "./format";
 import { deleteKeys, loadReelTarget, sceneKey, stringList } from "./target";
-import { REEL_PARTS } from "./timeline";
 
 // リールの作成(元の投稿から)・部品の画像づくり・承認・投稿予定の保存まわり。動画の組み立ては build.ts、投稿そのものは publish.ts。
 // 長い処理は、Netlifyの関数の時間制限(約60秒)を超えないよう、段階に分ける(カルーセルの画像づくりと同じ考え方):
@@ -38,29 +37,25 @@ function assertEditable(status: string): void {
 }
 
 /**
- * 動画の部品(REEL_PARTS の順に、from から count 個。0始まり)を描いて、R2へ置く。画面が、数個ずつ、並行して呼び出す。
- * 表紙は、スライド画像を描く処理(render.tsx)で描いて縦長(1080×1920)に組み直し、ポップアップなどは assets.tsx で描く。
+ * 動画の部品(パターンの部品の順に、from から count 個。0始まり)を描いて、R2へ置く。画面が、数個ずつ、並行して呼び出す。
+ * 表紙のスライド画像は、スライド画像を描く処理(render.tsx)で描き、文字・ステッカーなどは assets.tsx で描く(パターンごとに、部品が違う。patterns.ts)。
  */
 export async function renderReelPages(reelId: string, from: number, count: number): Promise<void> {
   const target = await loadReelTarget(reelId);
   assertEditable(target.reel.status);
   if (!Number.isInteger(from) || !Number.isInteger(count) || from < 0 || count < 1 || from >= target.sceneCount) throw new Error("描く部品の指定が正しくありません。");
   // 画像処理のライブラリは大きいので、実際に描くときだけ読み込む
-  const [{ renderSlides }, { composeScene }, { renderReelAsset }] = await Promise.all([import("../render"), import("./compose"), import("./assets")]);
+  const [{ renderSlides }, { renderPart }] = await Promise.all([import("../render"), import("./assets")]);
   const last = Math.min(from + count, target.sceneCount);
+  // 表紙のスライド画像は、使う部品が複数あっても、この呼び出しの中で1回だけ描く
+  let slidePromise: Promise<Buffer> | undefined;
+  const slide = () => (slidePromise ??= renderSlides(target.script, { ...target.options, onlyCover: true }, { from: 0, count: 1 }).then((slides) => slides[0]));
   await Promise.all(
     Array.from({ length: last - from }, async (_, n) => {
       const index = from + n;
-      const part = REEL_PARTS[index];
-      // base = 投稿の表紙を縦長に置いたもの(JPEG)、それ以外 = ポップアップなどの透明なPNG
-      let body: Buffer;
-      if (part === "base") {
-        const [cover] = await renderSlides(target.script, { ...target.options, onlyCover: true }, { from: 0, count: 1 });
-        body = await composeScene(cover);
-      } else {
-        body = await renderReelAsset(part);
-      }
-      await putObjectToR2(sceneKey(reelId, target.hash, index), body, part === "base" ? "image/jpeg" : "image/png", "public, max-age=31536000, immutable");
+      const part = target.look.pattern.parts[index];
+      const { body, contentType } = await renderPart(target.look, part.name, slide);
+      await putObjectToR2(sceneKey(reelId, target.hash, index), body, contentType, "public, max-age=31536000, immutable");
     })
   );
 }
