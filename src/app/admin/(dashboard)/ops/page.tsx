@@ -9,6 +9,8 @@ import { BarChart } from "@/components/admin/BarChart";
 import { describeDiscordConfig, readDiscordConfig } from "@/lib/ops/discord/config";
 import { loadOptimizeOverview, type ProposalRow } from "@/lib/ops/optimize/overview";
 import { DiscordPanel } from "./DiscordPanel";
+import { loadGrowthOverview, type GrowthRow } from "@/lib/ops/growth/overview";
+import { GrowthPanel, type GrowthItem } from "./GrowthPanel";
 import { OptimizePanel, type ProposalItem } from "./OptimizePanel";
 import { RunPanel } from "./RunPanel";
 
@@ -54,6 +56,30 @@ function evaluationText(e: ProposalRow["evaluation"]): string | null {
   return `評価: ${VERDICT_LABEL[e.verdict] ?? e.verdict}${detail}${e.note ? ` ※${e.note}` : ""}`;
 }
 
+function statsText(s: { impressions: number; clicks: number; position: number | null }): string {
+  return `表示${s.impressions}回・クリック${s.clicks}回・${s.position !== null ? `平均${s.position.toFixed(1)}位` : "順位なし"}`;
+}
+
+function toGrowthItem(r: GrowthRow, idBySlug: Map<string, string>): GrowthItem {
+  const edit = (slug: string) => `/admin/articles/${idBySlug.get(slug) ?? ""}`;
+  return {
+    id: r.id,
+    title: r.title,
+    path: contentPath(r.slug),
+    editPath: `/admin/articles/${r.articleId}`,
+    kind: r.kind,
+    status: r.status,
+    createdAt: formatDateTime(r.createdAt),
+    summary: r.plan.summary,
+    additions: r.plan.additions,
+    outgoing: r.plan.outgoing.map((o) => ({ title: o.title, anchor: o.anchor, note: o.note, path: contentPath(o.slug) })),
+    incoming: r.plan.incoming.map((i) => ({ title: i.title, anchor: i.anchor, path: contentPath(i.slug), editPath: edit(i.slug) })),
+    baseline: statsText(r.baseline),
+    current: r.current ? statsText(r.current) : null,
+    queries: r.baseline.queries.slice(0, 4).map((q) => q.query),
+  };
+}
+
 function toProposalItem(p: ProposalRow): ProposalItem {
   return {
     id: p.id,
@@ -76,7 +102,7 @@ function toProposalItem(p: ProposalRow): ProposalItem {
 }
 
 export default async function AdminOpsPage() {
-  const [report, runs, running, social, optimize] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun(), loadSocialReport(), loadOptimizeOverview()]);
+  const [report, runs, running, social, optimize, growth] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun(), loadSocialReport(), loadOptimizeOverview(), loadGrowthOverview()]);
   const gscConfigured = readGscCredentials().credentials !== null;
   const ga4Configured = readGa4PropertyId() !== null;
   const discord = describeDiscordConfig(readDiscordConfig());
@@ -406,6 +432,19 @@ export default async function AdminOpsPage() {
         </p>
         <div className="mt-3">
           <OptimizePanel mode={optimize.settings.mode} weeklyCap={optimize.settings.weeklyCap} paused={optimize.settings.paused} proposals={optimize.proposals.map(toProposalItem)} />
+        </div>
+      </section>
+
+      {/* 成長のための改善プラン */}
+      <section id="growth" className={`mt-6 ${CARD_CLASS}`}>
+        <h2 className="font-display text-sm font-bold">成長のための改善プラン(表示回数を増やす)</h2>
+        <p className="mt-1 text-[11px] text-foreground-muted">
+          検索で10〜40位あたりに出ている記事と、ほかの記事からのリンクが無い記事を選び、AIが「本文に追記したい内容」と「内部リンクの案」を作ります。
+          <strong className="text-foreground">記事は自動では変えません。</strong>内容を確認して、必要なものだけ、記事を編集して対応してください(対応したら「対応した」を押します)。
+          {` 直近7日に作ったプラン: ${growth.usedThisWeek} / ${growth.weeklyCount}件・対応待ち: ${growth.open}件`}
+        </p>
+        <div className="mt-3">
+          <GrowthPanel weeklyCount={growth.weeklyCount} items={growth.rows.map((r) => toGrowthItem(r, growth.idBySlug))} />
         </div>
       </section>
 

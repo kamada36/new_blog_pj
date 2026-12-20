@@ -8,6 +8,8 @@ import { prisma } from "@/lib/prisma";
 import { purgeCloudflareHtmlAfterResponse } from "@/lib/revalidateSite";
 import { applyProposal, rejectProposal, revertProposal } from "@/lib/ops/optimize/apply";
 import { isOptimizeMode, updateOptimizeSettings } from "@/lib/ops/optimize/settings";
+import { resolveGrowthPlan } from "@/lib/ops/growth/overview";
+import { saveGrowthWeeklyCount, validateGrowthWeeklyCount } from "@/lib/ops/growth/run";
 import { createCollectRun, RunAlreadyActiveError } from "@/lib/ops/collect";
 import { dispatchCollectRun } from "@/lib/ops/start";
 import { registerCommands } from "@/lib/ops/discord/api";
@@ -116,4 +118,26 @@ export async function proposalAction(input: { id: string; action: "apply" | "rej
   revalidatePath("/admin/ops");
   if (result.ok && input.action !== "reject") purgeCloudflareHtmlAfterResponse();
   return result;
+}
+
+// ─── 成長のための改善プラン ──────────────────────────────────────────────────
+
+/** 改善プランを「対応した」または「見送り」にする(記事は変更しない)。 */
+export async function growthPlanAction(input: { id: string; status: "done" | "dismissed" }): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  if (typeof input.id !== "string" || !input.id || (input.status !== "done" && input.status !== "dismissed")) return { ok: false, error: "操作の指定が正しくありません。" };
+  const changed = await resolveGrowthPlan(input.id, input.status);
+  if (!changed) return { ok: false, error: "このプランは、すでに処理済みか、見つかりませんでした。" };
+  revalidatePath("/admin/ops");
+  return { ok: true };
+}
+
+/** 改善プランを、1週間(直近7日)に作る数を保存する(0なら作らない)。 */
+export async function saveGrowthCountAction(input: { count: number }): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const invalid = validateGrowthWeeklyCount(input.count);
+  if (invalid) return { ok: false, error: invalid };
+  await saveGrowthWeeklyCount(input.count);
+  revalidatePath("/admin/ops");
+  return { ok: true };
 }
