@@ -10,7 +10,7 @@ import { describeDiscordConfig, readDiscordConfig } from "@/lib/ops/discord/conf
 import { loadOptimizeOverview, type ProposalRow } from "@/lib/ops/optimize/overview";
 import { DiscordPanel } from "./DiscordPanel";
 import { loadGrowthOverview, type GrowthRow } from "@/lib/ops/growth/overview";
-import { GrowthPanel, type GrowthItem } from "./GrowthPanel";
+import { GrowthPanel, type GrowthEffectItem, type GrowthItem } from "./GrowthPanel";
 import { OptimizePanel, type ProposalItem } from "./OptimizePanel";
 import { RunPanel } from "./RunPanel";
 
@@ -60,6 +60,19 @@ function statsText(s: { impressions: number; clicks: number; position: number | 
   return `表示${s.impressions}回・クリック${s.clicks}回・${s.position !== null ? `平均${s.position.toFixed(1)}位` : "順位なし"}`;
 }
 
+function toEffectItem(e: NonNullable<GrowthRow["effect"]>): GrowthEffectItem {
+  return {
+    state: e.state,
+    verdict: e.verdict,
+    appliedDate: e.appliedDate,
+    before: e.before ? statsText(e.before) : null,
+    after: e.after ? statsText(e.after) : null,
+    period: e.windowDays > 0 ? `(前後${e.windowDays}日ずつ: ${e.beforeStart}〜${e.beforeEnd} と ${e.afterStart}〜${e.afterEnd})` : null,
+    note: e.note,
+    confounded: e.confounded,
+  };
+}
+
 function toGrowthItem(r: GrowthRow): GrowthItem {
   return {
     id: r.id,
@@ -73,6 +86,7 @@ function toGrowthItem(r: GrowthRow): GrowthItem {
     baseline: statsText(r.baseline),
     current: r.current ? statsText(r.current) : null,
     queries: r.baseline.queries.slice(0, 4).map((q) => q.query),
+    effect: r.effect ? toEffectItem(r.effect) : null,
     ops: r.plan.ops.map((o) => ({
       id: o.id,
       type: o.type,
@@ -452,6 +466,12 @@ export default async function AdminOpsPage() {
           検索で10〜40位あたりに出ている記事と、ほかの記事からのリンクが無い記事を選び、AIが「本文に追記する節」と「内部リンク」の編集案を作ります。
           <strong className="text-foreground">承認するまで、記事は変わりません。</strong>内容を確認して、チェックを入れたものだけ「選んだ編集を反映する」を押すと、記事の本文へ反映されます(反映後も「元に戻す」で戻せます)。
           {` 直近7日に作ったプラン: ${growth.usedThisWeek} / ${growth.weeklyCount}件・対応待ち: ${growth.open}件`}
+        </p>
+        <p className="mt-1 text-[11px] text-foreground-muted" data-testid="growth-effect-summary">
+          {"効果測定(反映の前後で、同じ日数の表示回数を、サイト全体の増減で補正して比べます。反映後14日で途中経過、28日で確定): "}
+          {growth.effects.measured + growth.effects.waiting === 0
+            ? "まだ反映したプランがありません。"
+            : `比べられたプラン ${growth.effects.measured}件(効果あり ${growth.effects.improved}・変化なし ${growth.effects.flat}・悪化 ${growth.effects.worse}・判断できない ${growth.effects.unclear})、測定待ち ${growth.effects.waiting}件`}
         </p>
         <div className="mt-3">
           <GrowthPanel weeklyCount={growth.weeklyCount} items={growth.rows.map(toGrowthItem)} />

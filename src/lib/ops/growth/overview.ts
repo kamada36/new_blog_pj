@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { currentStats, type GrowthKind } from "./candidates";
 import type { GrowthPlan } from "./generate";
+import { loadEffectContext, measurePlan, summarizeEffects, type EffectResult, type EffectSummary } from "./effect";
 import { getGrowthWeeklyCount } from "./run";
 
 // 管理画面の「運用」ページに出す、成長のための改善プランの一覧。
@@ -19,6 +20,8 @@ export interface GrowthRow {
   baseline: { impressions: number; clicks: number; position: number | null; queries: { query: string; impressions: number; position: number }[] };
   /** 今(直近28日)の実績(取り込み済みのデータが無ければ null) */
   current: { impressions: number; clicks: number; position: number | null } | null;
+  /** 効果測定(反映した編集が無ければ null) */
+  effect: EffectResult | null;
 }
 
 export interface GrowthOverview {
@@ -26,6 +29,8 @@ export interface GrowthOverview {
   usedThisWeek: number;
   open: number;
   rows: GrowthRow[];
+  /** 効果測定のまとめ(反映したプランが対象) */
+  effects: EffectSummary;
 }
 
 function parseBaseline(value: unknown): GrowthRow["baseline"] {
@@ -43,6 +48,7 @@ export async function loadGrowthOverview(now: Date = new Date(), limit = 30): Pr
     prisma.opsGrowthPlan.findMany({ orderBy: [{ createdAt: "desc" }], take: limit, include: { article: { select: { title: true, slug: true } } } }),
   ]);
   const sorted = [...plans].sort((a, b) => (a.status === "open" ? 0 : 1) - (b.status === "open" ? 0 : 1));
+  const effectContext = await loadEffectContext();
   const rows: GrowthRow[] = [];
   for (const p of sorted) {
     rows.push({
@@ -57,9 +63,10 @@ export async function loadGrowthOverview(now: Date = new Date(), limit = 30): Pr
       resolvedAt: p.resolvedAt,
       baseline: parseBaseline(p.baseline),
       current: await currentStats(p.articleId),
+      effect: await measurePlan({ articleId: p.articleId, plan: p.plan as unknown as GrowthPlan }, effectContext),
     });
   }
-  return { weeklyCount, usedThisWeek, open, rows };
+  return { weeklyCount, usedThisWeek, open, rows, effects: summarizeEffects(rows.map((r) => r.effect)) };
 }
 
 /** プランを「見送り」にする。対応待ちのものだけ(反映した編集は、そのまま残る。戻すときは、先に「元に戻す」)。 */

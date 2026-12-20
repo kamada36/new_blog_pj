@@ -25,6 +25,19 @@ export interface GrowthOpItem {
   note?: string;
 }
 
+export interface GrowthEffectItem {
+  state: "waiting" | "interim" | "final" | "unavailable";
+  verdict: "improved" | "worse" | "flat" | "unclear" | null;
+  appliedDate: string;
+  /** 反映前・反映後の実績(測定待ちのときは null) */
+  before: string | null;
+  after: string | null;
+  /** 比べた期間の説明 */
+  period: string | null;
+  note: string;
+  confounded: string | null;
+}
+
 export interface GrowthItem {
   id: string;
   title: string;
@@ -40,6 +53,7 @@ export interface GrowthItem {
   current: string | null;
   queries: string[];
   ops: GrowthOpItem[];
+  effect: GrowthEffectItem | null;
 }
 
 const KIND: Record<string, { label: string; className: string }> = {
@@ -52,6 +66,12 @@ const OP_STATE: Record<string, { label: string; className: string }> = {
   applied: { label: "反映済み", className: "bg-green-100 text-green-800" },
   skipped: { label: "反映できなかった", className: "bg-red-100 text-red-700" },
   reverted: { label: "元に戻した", className: "bg-gray-100 text-gray-500" },
+};
+const VERDICT: Record<string, { label: string; className: string }> = {
+  improved: { label: "効果あり", className: "bg-green-100 text-green-800" },
+  worse: { label: "悪化", className: "bg-red-100 text-red-700" },
+  flat: { label: "変化なし", className: "bg-gray-100 text-gray-700" },
+  unclear: { label: "判断できない", className: "bg-gray-100 text-gray-700" },
 };
 const TYPE_LABEL = { section: "本文に節を追記", link: "本文中の語句を内部リンクに", related: "関連記事の一覧にリンクを追加" } as const;
 
@@ -184,6 +204,28 @@ export function GrowthPanel({ weeklyCount, items }: { weeklyCount: number; items
                     );
                   })}
                 </ul>
+
+                {p.effect && (
+                  <div className="mt-3 rounded-xl border border-border bg-background p-3" data-testid="growth-effect">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">効果測定</span>
+                      <span className="text-foreground-muted">反映日: {p.effect.appliedDate}</span>
+                      {p.effect.state === "interim" && <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800">途中経過</span>}
+                      {p.effect.state === "final" && <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-semibold text-gray-700">確定</span>}
+                      {p.effect.verdict && (
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${VERDICT[p.effect.verdict].className}`}>{VERDICT[p.effect.verdict].label}</span>
+                      )}
+                    </div>
+                    {p.effect.before && p.effect.after && (
+                      <p className="mt-2">
+                        {p.effect.period && <span className="text-foreground-muted">{p.effect.period} </span>}
+                        反映前: {p.effect.before} → 反映後: {p.effect.after}
+                      </p>
+                    )}
+                    <p className="mt-1">{p.effect.note}</p>
+                    {p.effect.confounded && <p className="mt-1 font-semibold text-amber-700">{p.effect.confounded}</p>}
+                  </div>
+                )}
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   {pendingOps.length > 0 && p.status === "open" && (

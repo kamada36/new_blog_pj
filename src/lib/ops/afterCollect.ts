@@ -5,7 +5,7 @@ import { sendAlertOnce, sendWeeklyReportIfDue } from "./discord/notify";
 import type { CollectResult } from "./collect";
 import { sendApprovalRequests } from "./discord/approval";
 import { clip } from "./discord/messages";
-import { sendGrowthResult } from "./discord/growth";
+import { sendGrowthEffects, sendGrowthResult } from "./discord/growth";
 import { sendInstagramReminderIfDue, sendInstagramWeeklyResult, sendSnsReminderIfDue, sendSnsWeeklyResult } from "./discord/snsWeekly";
 
 // 取り込みが終わったあとの通知。Discordが未設定なら、何もしない(DBも触らない)。
@@ -59,6 +59,8 @@ export async function notifyAfterCollect(runId: string, now: Date = new Date()):
 
   // 成長のための改善プラン: 作ったときに知らせる
   if (result?.growth) await sendGrowthResult(result.growth, config);
+  // 反映から28日たったプランの、効果測定の結果(失敗しても、ほかの通知は止めない)
+  await sendGrowthEffects(config).catch(() => 0);
 
   // SNS投稿案: 日曜の自動作成の結果と、金曜の承認のリマインド
   if (result?.sns) await sendSnsWeeklyResult(result.sns, config, today);
