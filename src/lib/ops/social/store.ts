@@ -9,7 +9,7 @@ export interface SocialMetricRow {
   date: string;
   postRef: string | null;
   articleId: string | null;
-  kind: "carousel" | "main" | "reply";
+  kind: "carousel" | "reel" | "main" | "reply";
   postedAt: Date | null;
   views: number;
   reach: number;
@@ -18,6 +18,8 @@ export interface SocialMetricRow {
   reposts: number;
   saves: number;
   shares: number;
+  /** リールの平均視聴時間(ミリ秒)。リール以外は省略(0) */
+  avgWatchMs?: number;
 }
 
 type Db = Pick<typeof prisma, "$executeRaw">;
@@ -27,9 +29,9 @@ export async function upsertSocialMetrics(rows: SocialMetricRow[], db: Db = pris
   for (let i = 0; i < rows.length; i += CHUNK) {
     const part = rows.slice(i, i + CHUNK);
     await db.$executeRaw`
-      INSERT INTO "OpsSocialMetricDaily" ("platform", "externalId", "date", "postRef", "articleId", "kind", "postedAt", "views", "reach", "likes", "replies", "reposts", "saves", "shares", "updatedAt")
+      INSERT INTO "OpsSocialMetricDaily" ("platform", "externalId", "date", "postRef", "articleId", "kind", "postedAt", "views", "reach", "likes", "replies", "reposts", "saves", "shares", "avgWatchMs", "updatedAt")
       SELECT v."platform", v."externalId", v."date", NULLIF(v."postRef", ''), NULLIF(v."articleId", ''), v."kind", NULLIF(v."postedAt", '')::timestamp,
-             v."views", v."reach", v."likes", v."replies", v."reposts", v."saves", v."shares", (NOW() AT TIME ZONE 'UTC')
+             v."views", v."reach", v."likes", v."replies", v."reposts", v."saves", v."shares", v."avgWatchMs", (NOW() AT TIME ZONE 'UTC')
       FROM unnest(
         ${part.map((r) => r.platform)}::text[],
         ${part.map((r) => r.externalId)}::text[],
@@ -44,15 +46,16 @@ export async function upsertSocialMetrics(rows: SocialMetricRow[], db: Db = pris
         ${part.map((r) => r.replies)}::int[],
         ${part.map((r) => r.reposts)}::int[],
         ${part.map((r) => r.saves)}::int[],
-        ${part.map((r) => r.shares)}::int[]
-      ) AS v("platform", "externalId", "date", "postRef", "articleId", "kind", "postedAt", "views", "reach", "likes", "replies", "reposts", "saves", "shares")
+        ${part.map((r) => r.shares)}::int[],
+        ${part.map((r) => r.avgWatchMs ?? 0)}::int[]
+      ) AS v("platform", "externalId", "date", "postRef", "articleId", "kind", "postedAt", "views", "reach", "likes", "replies", "reposts", "saves", "shares", "avgWatchMs")
       ON CONFLICT ("platform", "externalId", "date") DO UPDATE SET
         "postRef" = COALESCE(EXCLUDED."postRef", "OpsSocialMetricDaily"."postRef"),
         "articleId" = COALESCE(EXCLUDED."articleId", "OpsSocialMetricDaily"."articleId"),
         "kind" = EXCLUDED."kind",
         "postedAt" = COALESCE(EXCLUDED."postedAt", "OpsSocialMetricDaily"."postedAt"),
         "views" = EXCLUDED."views", "reach" = EXCLUDED."reach", "likes" = EXCLUDED."likes", "replies" = EXCLUDED."replies",
-        "reposts" = EXCLUDED."reposts", "saves" = EXCLUDED."saves", "shares" = EXCLUDED."shares",
+        "reposts" = EXCLUDED."reposts", "saves" = EXCLUDED."saves", "shares" = EXCLUDED."shares", "avgWatchMs" = EXCLUDED."avgWatchMs",
         "updatedAt" = EXCLUDED."updatedAt"`;
   }
   return rows.length;
