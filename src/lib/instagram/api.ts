@@ -91,12 +91,12 @@ export async function createCarousel(userId: string, token: string, children: st
  * cover_url は、リールの表紙にする画像の公開URL(JPEG)。share_to_feed は、リールをプロフィールのフィードにも出す設定。
  * 動画のダウンロードと処理は、このあとInstagram側で行われる(fetchContainerStatus / waitForContainer で完了を待つ)。
  */
-export async function createReelContainer(userId: string, token: string, input: { videoUrl: string; caption: string; coverUrl?: string }): Promise<string> {
+export async function createReelContainer(userId: string, token: string, input: { videoUrl: string; caption: string; coverUrl?: string; shareToFeed?: boolean }): Promise<string> {
   const res = await call<{ id: string }>("POST", `${userId}/media`, token, {
     media_type: "REELS",
     video_url: input.videoUrl,
     caption: input.caption,
-    share_to_feed: true,
+    share_to_feed: input.shareToFeed ?? true,
     cover_url: input.coverUrl,
   });
   return res.id;

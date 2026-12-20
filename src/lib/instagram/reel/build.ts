@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { getPublicUrl, putObjectToR2 } from "@/lib/r2";
+import { autoApproveReel } from "./autoApprove";
 import { deleteKeys, loadReelTarget, videoKeyOf } from "./target";
 import { buildTeaserVideo } from "./video";
 
@@ -47,6 +48,14 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
       },
     });
     if (done.count > 0 && target.reel.videoKey && target.reel.videoKey !== key) await deleteKeys([target.reel.videoKey]);
+    // 自動作成のリールは、ここで自動承認する(投稿の予定は、フィード投稿の約3時間後)。失敗しても、動画の完成は取り消さない(承認待ちのまま残り、画面から承認できる)
+    if (done.count > 0) {
+      const scheduledAt = await autoApproveReel(reelId).catch((error) => {
+        console.error(`[instagram-reel] ${reelId}: 自動承認に失敗しました:`, error);
+        return null;
+      });
+      if (scheduledAt) console.log(`[instagram-reel] ${reelId}: 自動で承認しました(投稿予定 ${scheduledAt.toISOString()})`);
+    }
     console.log(`[instagram-reel] ${reelId}: 動画を作りました(${Math.round((Date.now() - startedAt) / 100) / 10}秒, ${durationSec}秒の動画, ${Math.round(video.length / 1024)}KB)`);
   } catch (error) {
     console.error(`[instagram-reel] ${reelId}: 動画の作成に失敗しました:`, error);

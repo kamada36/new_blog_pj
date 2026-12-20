@@ -10,6 +10,8 @@ import { approveReels, createReel, deleteReel, failVideoBuild, renderReelPages, 
 import { executeVideoBuild } from "@/lib/instagram/reel/build";
 import { isNetlifyMode, triggerReelBackground } from "@/lib/instagram/reel/dispatch";
 import { publishReel } from "@/lib/instagram/reel/publish";
+import { saveReelAutoSettings } from "@/lib/instagram/settings";
+import { REEL_DELAY_HOURS_MAX, REEL_DELAY_HOURS_MIN } from "@/lib/instagram/reel/autoSchedule";
 import type { ApproveResult } from "@/lib/instagram/store";
 import { prisma } from "@/lib/prisma";
 
@@ -192,5 +194,26 @@ export async function publishReelNowAction(id: string): Promise<ActionResult> {
   } catch (error) {
     console.error("[instagram-reel] 今すぐ投稿に失敗しました:", error);
     return { ok: false, error: errorMessage(error, "投稿を始められませんでした。") };
+  }
+}
+
+// ─── 自動作成の設定 ─────────────────────────────────────────────────────
+
+const autoSettingsSchema = z.object({
+  auto: z.boolean(),
+  delayHours: z.number().int().min(REEL_DELAY_HOURS_MIN).max(REEL_DELAY_HOURS_MAX),
+  shareToFeed: z.boolean(),
+});
+
+export async function saveReelAutoSettingsAction(input: z.input<typeof autoSettingsSchema>): Promise<ActionResult> {
+  if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const parsed = autoSettingsSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: `設定の値が正しくありません(投稿までの時間は、${REEL_DELAY_HOURS_MIN}〜${REEL_DELAY_HOURS_MAX}時間の整数)。` };
+  try {
+    await saveReelAutoSettings(parsed.data);
+    return { ok: true };
+  } catch (error) {
+    console.error("[instagram-reel] 自動作成の設定の保存に失敗しました:", error);
+    return { ok: false, error: errorMessage(error, "保存に失敗しました。") };
   }
 }

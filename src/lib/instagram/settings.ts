@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { fetchAccount } from "./api";
 import { DEFAULT_TIME_FRAME, DEFAULT_WEEKDAYS, parseTimeFrame, parseWeekdays, stringifyWeekdays, type IgTimeFrame } from "./format";
 import type { InstagramContentSettings } from "./options";
+import { normalizeDelayHours } from "./reel/autoSchedule";
 
 // Instagram連携の設定(投稿する曜日・時間帯)と、アクセストークンの保管。
 // トークンは画面に出さない(connected かどうか・アカウント名・期限だけを、画面用に返す)。
@@ -65,6 +66,17 @@ export interface InstagramSettingsView {
   tokenExpiresAt: Date | null;
   /** スライド・キャプションの設定 */
   content: InstagramContentSettings;
+  /** リールの自動作成の設定 */
+  reel: ReelAutoSettings;
+}
+
+export interface ReelAutoSettings {
+  /** フィード投稿のあと、リールを自動で作って投稿するか */
+  auto: boolean;
+  /** フィード投稿から、リールを投稿するまでの時間(時間) */
+  delayHours: number;
+  /** リールを、フィードにも表示するか */
+  shareToFeed: boolean;
 }
 
 /** 画面用の設定(トークンは含めない)。保存された値が壊れていれば、初期値に戻して返す。 */
@@ -77,7 +89,13 @@ export async function getInstagramSettings(): Promise<InstagramSettingsView> {
     username: row.igUsername,
     tokenExpiresAt: row.tokenExpiresAt,
     content: contentOf(row),
+    reel: { auto: row.reelAuto, delayHours: normalizeDelayHours(row.reelDelayHours), shareToFeed: row.reelShareToFeed },
   };
+}
+
+export async function saveReelAutoSettings(input: ReelAutoSettings): Promise<void> {
+  const data = { reelAuto: input.auto, reelDelayHours: normalizeDelayHours(input.delayHours), reelShareToFeed: input.shareToFeed };
+  await prisma.instagramSetting.upsert({ where: { id: "default" }, update: data, create: { id: "default", ...data } });
 }
 
 export async function saveInstagramSchedule(weekdays: number[], frame: IgTimeFrame): Promise<void> {
