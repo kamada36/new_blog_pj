@@ -12,6 +12,7 @@ import { DiscordPanel } from "./DiscordPanel";
 import { loadGrowthOverview, type GrowthRow } from "@/lib/ops/growth/overview";
 import { GrowthPanel, type GrowthItem } from "./GrowthPanel";
 import { OptimizePanel, type ProposalItem } from "./OptimizePanel";
+import { ReelSection } from "./ReelSection";
 import { RunPanel } from "./RunPanel";
 
 // 運用: Search Console・GA4の数字を毎日取り込み、直近28日を、その前の28日と比べて見せる。
@@ -427,6 +428,7 @@ export default async function AdminOpsPage() {
                 </tbody>
               </table>
             </div>
+            {social.reels && <ReelSection reels={social.reels} />}
           </>
         )}
       </section>

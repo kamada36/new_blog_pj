@@ -27,6 +27,7 @@ process.env.GA4_PROPERTY_ID = "123456789";
 const IG_USER = "17841000000000000";
 const MEDIA_OK = "media-ok";
 const MEDIA_OLD = "media-old";
+const REEL_OK = "media-reel";
 
 type InsightsMode = "deleted" | "ok" | "no-permission" | "mixed" | "none" | "token-invalid" | "followers-fail";
 let insightsMode: InsightsMode = "ok";
@@ -54,6 +55,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
       if (insightsMode === "mixed") {
         if (metric.includes(",")) return apiError(100, "metric[3] must be one of the following values: ...");
         if (metric === "saved") return apiError(100, "Unsupported metric saved");
+        if (metric === "ig_reels_avg_watch_time") return apiError(100, "Unsupported metric ig_reels_avg_watch_time");
         const values: Record<string, number> = { views: 300, reach: 200, shares: 4 };
         return json({ data: [{ name: metric, values: [{ value: values[metric] ?? 0 }] }] });
       }
@@ -63,6 +65,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
           { name: "reach", total_value: { value: 400 } },
           { name: "saved", values: [{ value: 12 }] },
           { name: "shares", values: [{ value: 3 }] },
+          ...(metric.includes("ig_reels_avg_watch_time") ? [{ name: "ig_reels_avg_watch_time", values: [{ value: 3200 }] }] : []),
         ],
       });
     }
@@ -73,6 +76,8 @@ globalThis.fetch = (async (input: RequestInfo | URL) => {
   if (url.pathname.includes("/.netlify/functions/")) return new Response(null, { status: 202 });
   throw new Error(`想定外のfetch: ${url}`);
 }) as typeof fetch;
+
+type SocialMetricRowForTest = Parameters<typeof import("../src/lib/ops/social/store").upsertSocialMetrics>[0][number];
 
 async function main() {
   const { prisma } = await import("../src/lib/prisma");
@@ -92,6 +97,8 @@ async function main() {
   await prisma.opsAccountDaily.deleteMany();
   await prisma.opsRun.deleteMany();
   await prisma.opsNotification.deleteMany();
+  await prisma.instagramReel.deleteMany();
+  await prisma.instagramPost.deleteMany();
   await prisma.instagramSetting.deleteMany();
   await prisma.article.deleteMany({ where: { slug: { in: ["social-test", "social-test-2"] } } });
   const user = await prisma.user.upsert({ where: { email: "ops-test@example.com" }, update: {}, create: { email: "ops-test@example.com", passwordHash: "x", name: "テスト" } });
@@ -176,7 +183,7 @@ async function main() {
   // ── Instagram: 1投稿の数字 ──
   graphCalls.length = 0;
   insightsMode = "ok";
-  assert.deepEqual(await fetchMediaSnapshot(MEDIA_OK, "t"), { likes: 25, replies: 2, views: 500, reach: 400, saves: 12, shares: 3, insights: "ok" });
+  assert.deepEqual(await fetchMediaSnapshot(MEDIA_OK, "t"), { likes: 25, replies: 2, views: 500, reach: 400, saves: 12, shares: 3, avgWatchMs: 0, insights: "ok" });
   insightsMode = "no-permission";
   const noPerm = await fetchMediaSnapshot(MEDIA_OK, "t");
   assert.equal(noPerm.insights, "no-permission");
@@ -260,7 +267,7 @@ async function main() {
   assert.match(socialEmbed.description ?? "", /Instagram.*フォロワー 1,234\(前週比 🟢 \+34\)/);
   assert.match(JSON.stringify(socialEmbed.fields), /未経験からIT転職するロードマップ/);
   assert.ok(embeds.indexOf(socialEmbed) < embeds.findIndex((e) => (e.title ?? "").includes("流入元")), "流入元の前に置く");
-  const withoutSocial = buildWeeklyReport({ report: opsReport, nearMiss: [], siteUrl: "https://example.com", paused: false, social: { hasData: false, platforms: [], topPosts: [] } });
+  const withoutSocial = buildWeeklyReport({ report: opsReport, nearMiss: [], siteUrl: "https://example.com", paused: false, social: { hasData: false, platforms: [], reels: null, topPosts: [] } });
   assert.ok(!(withoutSocial.embeds ?? []).some((e) => e.title === "📣 SNSの反応"), "データが無ければ欄を出さない");
   const empty = await loadSocialReport(new Date(Date.now() + 120 * 86400000));
   assert.equal(empty.hasData, false, "古いデータだけなら、データ無しとして扱う");
@@ -289,6 +296,85 @@ async function main() {
   assert.equal(gone.status, "ok");
   assert.match(gone.reason ?? "", /削除されている/);
   assert.doesNotMatch(gone.reason ?? "", /失敗/);
+
+  // ── リール(kind=reel): 取り込みと、集計・レポートへの反映 ──
+  insightsMode = "ok";
+  assert.equal(
+    (await fetchMediaSnapshot(REEL_OK, "t", "reel")).avgWatchMs,
+    3200,
+    "リールは平均視聴時間(ミリ秒)も取る",
+  );
+  assert.ok(graphCalls.some((c) => c.startsWith(`${REEL_OK}/insights`) && c.includes("ig_reels_avg_watch_time")), "リールには、平均視聴時間を問い合わせる");
+  graphCalls.length = 0;
+  await fetchMediaSnapshot(MEDIA_OK, "t");
+  assert.ok(!graphCalls.some((c) => c.includes("ig_reels_avg_watch_time")), "カルーセルには、平均視聴時間を問い合わせない");
+  insightsMode = "mixed";
+  const reelMixed = await fetchMediaSnapshot(REEL_OK, "t", "reel");
+  assert.deepEqual(
+    { views: reelMixed.views, reach: reelMixed.reach, avgWatchMs: reelMixed.avgWatchMs, insights: reelMixed.insights },
+    { views: 300, reach: 200, avgWatchMs: 0, insights: "ok" },
+    "平均視聴時間だけ取れなくても、ほかの数字は使う",
+  );
+
+  const reelPosts = await prisma.instagramPost.findMany({ orderBy: { variant: "asc" } });
+  const [postFresh, postOld, postApproved] = reelPosts;
+  const mkReel = (postId: string, data: { status: string; mediaId: string | null; postedAt: Date | null }) =>
+    prisma.instagramReel.create({ data: { postId, caption: "c", status: data.status, mediaId: data.mediaId, postedAt: data.postedAt } });
+  const reelFresh = await mkReel(postFresh.id, { status: "posted", mediaId: REEL_OK, postedAt: new Date(Date.now() - 2 * 86400000) });
+  await mkReel(postOld.id, { status: "posted", mediaId: "media-reel-old", postedAt: new Date(Date.now() - 45 * 86400000) });
+  await mkReel(postApproved.id, { status: "approved", mediaId: null, postedAt: null });
+
+  insightsMode = "ok";
+  graphCalls.length = 0;
+  const reelRun = await collectInstagram();
+  assert.equal(reelRun.status, "ok");
+  assert.equal(reelRun.reason, undefined);
+  assert.deepEqual(reelRun.counts, { followers: 1234, posts: 2, reels: 1 });
+  assert.ok(!graphCalls.some((c) => c.startsWith("media-reel-old")), "30日より古いリールは追跡しない");
+  const reelRow = await prisma.opsSocialMetricDaily.findFirstOrThrow({ where: { kind: "reel" } });
+  assert.deepEqual(
+    { externalId: reelRow.externalId, postRef: reelRow.postRef, articleId: reelRow.articleId, views: reelRow.views, reach: reelRow.reach, likes: reelRow.likes, saves: reelRow.saves, shares: reelRow.shares, avgWatchMs: reelRow.avgWatchMs },
+    { externalId: REEL_OK, postRef: reelFresh.id, articleId: article.id, views: 500, reach: 400, likes: 1, saves: 12, shares: 3, avgWatchMs: 3200 },
+  );
+  assert.equal((await prisma.opsSocialMetricDaily.findFirstOrThrow({ where: { externalId: MEDIA_OK } })).avgWatchMs, 0, "カルーセルの平均視聴時間は0");
+
+  const reelReport = await loadSocialReport();
+  const igAfter = reelReport.platforms.find((p) => p.platform === "instagram")!;
+  assert.equal(igAfter.posts28, 1, "リールは、Instagramの投稿数・閲覧に混ぜない");
+  assert.equal(igAfter.views28, 500);
+  assert.ok(!reelReport.topPosts.some((r) => r.externalId === REEL_OK), "閲覧の多い投稿(フィード)にリールを混ぜない");
+  assert.ok(reelReport.reels);
+  assert.deepEqual(
+    { count7: reelReport.reels.count7, count28: reelReport.reels.count28, views28: reelReport.reels.views28, avgViews28: reelReport.reels.avgViews28, feedAvgViews28: reelReport.reels.feedAvgViews28, avgWatchSec: reelReport.reels.avgWatchSec, watchRatePercent: reelReport.reels.watchRatePercent, recent: reelReport.reels.recent.map((r) => r.externalId) },
+    { count7: 1, count28: 1, views28: 500, avgViews28: 500, feedAvgViews28: 500, avgWatchSec: 3.2, watchRatePercent: 53, recent: [REEL_OK] },
+  );
+  assert.equal(reelReport.reels.recent[0].title, "未経験からIT転職するロードマップ");
+
+  const reelEmbed = (buildWeeklyReport({ report: opsReport, nearMiss: [], siteUrl: "https://example.com", paused: false, social: reelReport }).embeds ?? []).find((e) => e.title === "📣 SNSの反応");
+  assert.match(reelEmbed?.description ?? "", /🎞 \*\*リール\*\* 投稿1件\(28日で1件\)・1本あたり閲覧 500\(フィード1投稿あたり 500\)・平均視聴 3\.2秒\(53%\)/);
+
+  // 権限が無くて平均視聴時間が取れない日は、平均視聴時間を出さない(0秒と表示しない)
+  insightsMode = "no-permission";
+  await collectInstagram();
+  const noWatch = (await loadSocialReport()).reels!;
+  assert.equal(noWatch.avgWatchSec, null);
+  assert.equal(noWatch.watchRatePercent, null);
+  const noWatchEmbed = (buildWeeklyReport({ report: opsReport, nearMiss: [], siteUrl: "https://example.com", paused: false, social: await loadSocialReport() }).embeds ?? []).find((e) => e.title === "📣 SNSの反応");
+  assert.doesNotMatch(noWatchEmbed?.description ?? "", /平均視聴/);
+  insightsMode = "ok";
+
+  // 平均視聴時間は、閲覧数で重みを付けた平均。取れていない(0)リールは、平均に混ぜない
+  await prisma.opsSocialMetricDaily.deleteMany({ where: { kind: "reel" } });
+  const recentAt = new Date(Date.now() - 86400000);
+  const reelRow2 = (externalId: string, views: number, avgWatchMs: number): SocialMetricRowForTest => ({ platform: "instagram", externalId, date: today, postRef: null, articleId: article.id, kind: "reel", postedAt: recentAt, views, reach: views, likes: 0, replies: 0, reposts: 0, saves: 0, shares: 0, avgWatchMs });
+  await upsertSocialMetrics([reelRow2("r-a", 100, 2000), reelRow2("r-b", 300, 4000), reelRow2("r-c", 50, 0)]);
+  const weighted = (await loadSocialReport()).reels!;
+  assert.deepEqual(
+    { count28: weighted.count28, views28: weighted.views28, avgViews28: weighted.avgViews28, avgWatchSec: weighted.avgWatchSec, watchRatePercent: weighted.watchRatePercent },
+    { count28: 3, views28: 450, avgViews28: 150, avgWatchSec: 3.5, watchRatePercent: 58 },
+  );
+  await prisma.opsSocialMetricDaily.deleteMany({ where: { kind: "reel" } });
+  assert.equal((await loadSocialReport()).reels, null, "リールが無ければ、リールの集計は出さない");
 
   console.log("すべての確認に成功しました。");
   await prisma.article.deleteMany({ where: { slug: { in: ["social-test", "social-test-2"] } } });

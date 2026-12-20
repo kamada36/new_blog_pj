@@ -680,7 +680,7 @@ model OpsSocialMetricDaily {
   /// サイト側の投稿ID(InstagramPost の id、SnsPost の id)。紐づかなければ null
   postRef    String?
   articleId  String?
-  /// "carousel"(Instagramのカルーセル) | "main"(X・Threadsのメイン投稿) | "reply"(リンクを載せた返信)
+  /// "carousel"(Instagramのカルーセル) | "reel"(Instagramのリール) | "main"(X・Threadsのメイン投稿) | "reply"(リンクを載せた返信)
   kind       String   @default("main")
   postedAt   DateTime?
   views      Int      @default(0)
@@ -690,6 +690,8 @@ model OpsSocialMetricDaily {
   reposts    Int      @default(0)
   saves      Int      @default(0)
   shares     Int      @default(0)
+  /// リールの平均視聴時間(ミリ秒)。リール以外は0
+  avgWatchMs Int      @default(0)
   updatedAt  DateTime @default(now()) @updatedAt
 
   @@id([platform, externalId, date])

@@ -52,6 +52,10 @@ export async function buildAssistantContext(now: Date = new Date()): Promise<str
 
   if (social.hasData) {
     lines.push("SNS(直近7日の投稿数・閲覧・反応 / フォロワー): " + social.platforms.map((s) => `${PLATFORM_LABEL[s.platform]} 投稿${s.posts7}・閲覧${s.views7}・反応${s.engagement7}${s.followers === null ? "" : `・フォロワー${s.followers}`}`).join(" / "));
+    if (social.reels) {
+      const r = social.reels;
+      lines.push(`Instagramリール(28日): ${r.count28}本・1本あたり閲覧${r.avgViews28}${r.feedAvgViews28 === null ? "" : `(フィード1投稿あたり${r.feedAvgViews28})`}${r.avgWatchSec === null ? "" : `・平均視聴${r.avgWatchSec}秒(${r.watchRatePercent}%)`}`);
+    }
     if (social.topPosts.length) lines.push("閲覧の多いSNS投稿(28日): " + social.topPosts.slice(0, 3).map((r) => `${PLATFORM_LABEL[r.platform]}「${r.title}」閲覧${r.views}`).join(" / "));
   }
 
