@@ -1,6 +1,7 @@
 import type { DiscordConfig } from "./config";
 import { clip, enforceLimits, FLAG_SILENT, type DiscordMessage } from "./messages";
 import { sendOnce, siteBaseUrl, type SendOutcome } from "./notify";
+import { findFinalEffects, type EffectResult } from "../growth/effect";
 import type { GrowthSummary } from "../growth/run";
 
 // 成長のための改善プランを作ったときの知らせ(レポートのチャンネル)。プランの確認・対応は管理画面「運用」で行う。
@@ -26,4 +27,39 @@ export function buildGrowthMessage(summary: GrowthSummary, siteUrl: string): Dis
 export async function sendGrowthResult(summary: GrowthSummary, config: DiscordConfig): Promise<SendOutcome | null> {
   if (summary.created.length === 0) return null;
   return sendOnce({ key: `growth:${summary.created[0].id}`, kind: "weekly-report", channel: "report", message: buildGrowthMessage(summary, siteBaseUrl()), config });
+}
+
+const VERDICT_TITLE = { improved: "✅ 効果がありました", worse: "⚠️ 表示回数が減りました", flat: "➖ 大きな変化はありません", unclear: "❔ 判断できません" } as const;
+const VERDICT_COLOR = { improved: 0x22c55e, worse: 0xf59e0b, flat: 0x6b7280, unclear: 0x6b7280 } as const;
+
+function positionText(p: number | null): string {
+  return p === null ? "順位なし" : `平均${p.toFixed(1)}位`;
+}
+
+/** 反映から28日たったプランの、効果測定の結果(反映前28日と反映後28日の比較)。 */
+export function buildGrowthEffectMessage(item: { title: string; effect: EffectResult }, siteUrl: string): DiscordMessage {
+  const { effect } = item;
+  const verdict = effect.verdict ?? "unclear";
+  const lines = [
+    `「${clip(item.title, 40)}」(${effect.appliedDate} に反映)`,
+    effect.before && effect.after ? `表示回数: ${effect.before.impressions}回 → ${effect.after.impressions}回 / クリック: ${effect.before.clicks}回 → ${effect.after.clicks}回 / ${positionText(effect.before.position)} → ${positionText(effect.after.position)}` : "",
+    effect.note,
+    effect.confounded ?? "",
+    "※表示が少ないサイトでは、1記事の増減は偶然でも大きくぶれます。判断は、数件分をまとめて見るのがおすすめです。",
+  ].filter(Boolean);
+  return enforceLimits({
+    embeds: [{ title: `📈 改善プランの効果測定: ${VERDICT_TITLE[verdict]}`, description: clip(lines.join("\n"), 1800), color: VERDICT_COLOR[verdict] }],
+    components: [{ type: 1, components: [{ type: 2, style: BUTTON_LINK, label: "改善プランを見る", url: `${siteUrl}/admin/ops/#growth` }] }],
+    flags: FLAG_SILENT,
+  });
+}
+
+/** 効果が確定したプラン(反映後28日)の結果を、プランごとに1回だけ送る。送った数を返す。 */
+export async function sendGrowthEffects(config: DiscordConfig): Promise<number> {
+  let sent = 0;
+  for (const item of await findFinalEffects()) {
+    const outcome = await sendOnce({ key: `growth-effect:${item.planId}`, kind: "weekly-report", channel: "report", message: buildGrowthEffectMessage(item, siteBaseUrl()), config });
+    if (outcome.status === "sent") sent++;
+  }
+  return sent;
 }
