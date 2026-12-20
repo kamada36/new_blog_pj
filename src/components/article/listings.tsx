@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { ArticleListingLayout } from "@/components/article/ArticleListingLayout";
-import { getArticlesPage, getCategoryBySlug, getTagBySlug } from "@/lib/queries";
+import { TAG_NOINDEX_MAX_ARTICLES, countPublishedArticlesOfTag, getArticlesPage, getCategoryBySlug, getTagBySlug } from "@/lib/queries";
 import { jstMonthRange } from "@/lib/jst";
 import { decodeSlug, encodeSlug } from "@/lib/slug";
 
@@ -59,10 +59,13 @@ export async function CategoryListing({ slug, page }: { slug: string; page: numb
 export async function tagMetadata(rawSlug: string, page: number): Promise<Metadata> {
   const tag = await getTagBySlug(decodeSlug(rawSlug));
   if (!tag) return {};
+  // 記事の少ないタグ(薄いページ)は、索引に載せない。リンクはたどれるようにする
+  const thin = (await countPublishedArticlesOfTag(tag.id)) <= TAG_NOINDEX_MAX_ARTICLES;
   return {
     title: `タグ: ${tag.name}${pageSuffix(page)}`,
     description: `「${tag.name}」タグが付いた記事の一覧です。`,
     alternates: canonicalFor(`/tag/${encodeSlug(tag.slug)}`, page),
+    ...(thin ? { robots: { index: false, follow: true } } : {}),
   };
 }
 
