@@ -73,6 +73,18 @@ export async function getTagBySlug(slug: string) {
   return prisma.tag.findUnique({ where: { slug } });
 }
 
+/**
+ * 記事の少ないタグのページは、検索エンジンの索引に載せない(noindex)。タグは記事ごとに付けられて数が多く、
+ * 記事が1〜2本だけの薄いページが大量に索引されると、サイト全体の評価が下がりうるため。
+ * この本数以下の公開記事しか無いタグが対象。ページ自体は残り、リンクもたどれる(follow)。
+ */
+export const TAG_NOINDEX_MAX_ARTICLES = 2;
+
+/** そのタグが付いた公開記事の数 */
+export async function countPublishedArticlesOfTag(tagId: string): Promise<number> {
+  return prisma.article.count({ where: { ...publishedWhere(), tags: { some: { id: tagId } } } });
+}
+
 export async function getRecentArticles(limit = 4) {
   return prisma.article.findMany({
     where: publishedWhere(),
