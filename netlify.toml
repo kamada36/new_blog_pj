@@ -17,6 +17,12 @@
 [functions."instagram-publish-scheduled"]
   schedule = "0 * * * *"
 
+# リールの自動作成(フィード投稿のあと、告知リールを自動で作る)の起動役。毎時30分に、サイトのAPI(/api/instagram/reel-auto)を呼ぶ。
+# 設定がオフ・対象の投稿が無いときは、何もしない。実体は scripts/build-netlify-functions.mjs が出力する(netlify/functions-src/instagram-reel-auto-scheduled.ts)。
+# 定期実行は、本番(公開中)のデプロイだけで動く。
+[functions."instagram-reel-auto-scheduled"]
+  schedule = "30 * * * *"
+
 # Instagramのリール(縦型の動画)の、動画の組み立て(ffmpeg)と、投稿(Instagramの動画の処理を数分待つ)を行うバックグラウンド関数(最大15分)。
 # 実体は scripts/build-netlify-functions.mjs が出力する(netlify/functions-src/instagram-reel-background.ts)。
 # ffmpeg の実行ファイル(npm の ffmpeg-static)を、この関数に同梱する。

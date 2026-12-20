@@ -14,6 +14,7 @@ await build({
   entryPoints: [
     resolve(root, "netlify/functions-src/ai-job-background.ts"),
     resolve(root, "netlify/functions-src/instagram-publish-scheduled.ts"),
+    resolve(root, "netlify/functions-src/instagram-reel-auto-scheduled.ts"),
     resolve(root, "netlify/functions-src/instagram-reel-background.ts"),
     resolve(root, "netlify/functions-src/ops-run-background.ts"),
     resolve(root, "netlify/functions-src/ops-tick-scheduled.ts"),

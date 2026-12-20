@@ -3,6 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { IG_STATUS_LABELS, igVariantLabel, isIgStatus } from "@/lib/instagram/format";
 import { resolveRenderOptions } from "@/lib/instagram/options";
+import { REEL_DELAY_HOURS_MAX, REEL_DELAY_HOURS_MIN } from "@/lib/instagram/reel/autoSchedule";
 import { lookFor } from "@/lib/instagram/reel/patterns";
 import { expectedReelHash } from "@/lib/instagram/reel/target";
 import { expireStaleBuilds } from "@/lib/instagram/reel/store";
@@ -10,6 +11,7 @@ import { VIDEO_BUILD_STALE_MS } from "@/lib/instagram/reel/format";
 import { formatJst, toJstInputValue } from "@/lib/instagram/schedule";
 import { parseScript } from "@/lib/instagram/script";
 import { getInstagramSettings } from "@/lib/instagram/settings";
+import { ReelAutoPanel } from "./ReelAutoPanel";
 import { CreateReelPanel } from "./CreateReelPanel";
 import { ReelCards, type ReelRow } from "./ReelCards";
 
@@ -60,6 +62,7 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
         videoHash: true,
         coverUrl: true,
         durationSec: true,
+        auto: true,
         scheduledAt: true,
         postedAt: true,
         permalink: true,
@@ -91,6 +94,7 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       coverUrl: row.coverUrl,
       durationSec: row.durationSec,
       lookLabel: lookFor(row.id).pattern.label,
+      auto: row.auto,
       /** 台本・設定が変わったのに、動画が作り直されていない */
       stale: !script || row.videoHash !== expectedReelHash(row.id, script, options),
       caption: row.caption,
@@ -118,12 +122,16 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       </Link>
       <h1 className="mt-2 font-display text-xl font-black">Instagramリール</h1>
       <p className="mt-2 text-sm text-foreground-muted">
-        カルーセル投稿の台本から、縦型の動画(リール)を作って投稿します。承認すると、カルーセルと同じ曜日・時間帯の枠(1日1投稿まで)に、自動で投稿されます。
+        カルーセル投稿の台本から、縦型の動画(リール)を作って投稿します。承認すると、設定の曜日・時間帯のうち、リールだけの枠(1日1本まで。カルーセルの枠とは別)に、自動で投稿されます。自動作成をオンにすると、フィードの投稿のあと、自動で作って投稿します。
         Instagramの連携・投稿する曜日と時間帯は、「Instagram投稿」のページで設定します。
       </p>
       {!settings.connected && (
         <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">Instagramが未連携です。「Instagram投稿」のページで、アクセストークンを登録してください(連携するまで、承認・投稿はできません)。</p>
       )}
+
+      <div className="mt-6">
+        <ReelAutoPanel initial={settings.reel} min={REEL_DELAY_HOURS_MIN} max={REEL_DELAY_HOURS_MAX} />
+      </div>
 
       <div className="mt-6">
         <CreateReelPanel

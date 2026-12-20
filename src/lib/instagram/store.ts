@@ -309,20 +309,25 @@ export interface ApproveResult {
 
 /**
  * 投稿予定として、すでに日が埋まっている日時(まだ投稿されていない承認済み・投稿中と、今日以降に投稿したもの)。
- * リールも1日の枠を使うため、カルーセルとリールの両方を数える。excludeIds・excludeReelIds は、いま承認する投稿・リール(自分自身は数えない)。
+ * カルーセルの枠(1日1投稿まで)。リールは別の枠(takenReelTimes)で、カルーセルとは数えない。excludeIds は、いま承認する投稿(自分自身は数えない)。
  */
-export async function takenTimes(excludeIds: string[], excludeReelIds: string[] = []): Promise<Date[]> {
+export async function takenTimes(excludeIds: string[]): Promise<Date[]> {
+  return occupiedTimes(prisma.instagramPost, excludeIds);
+}
+
+/** リールの枠(1日1本まで)で、すでに日が埋まっている日時。excludeIds は、いま承認するリール。 */
+export async function takenReelTimes(excludeIds: string[]): Promise<Date[]> {
+  return occupiedTimes(prisma.instagramReel, excludeIds);
+}
+
+async function occupiedTimes(model: { findMany: (args: never) => Promise<{ scheduledAt: Date | null; postedAt: Date | null; status: string }[]> }, excludeIds: string[]): Promise<Date[]> {
   const since = new Date(Date.now() - 36 * 60 * 60 * 1000);
-  const occupied = (ids: string[]) => ({
-    id: { notIn: ids },
+  const where = {
+    id: { notIn: excludeIds },
     OR: [{ status: { in: ["approved", "publishing", "draft"] }, scheduledAt: { not: null } }, { status: "posted", postedAt: { gte: since } }],
-  });
-  const select = { scheduledAt: true, postedAt: true, status: true } as const;
-  const [rows, reelRows] = await Promise.all([
-    prisma.instagramPost.findMany({ where: occupied(excludeIds), select }),
-    prisma.instagramReel.findMany({ where: occupied(excludeReelIds), select }),
-  ]);
-  return [...rows, ...reelRows].flatMap((r) => (r.status === "posted" ? (r.postedAt ? [r.postedAt] : []) : r.scheduledAt ? [r.scheduledAt] : []));
+  };
+  const rows = await model.findMany({ where, select: { scheduledAt: true, postedAt: true, status: true } } as never);
+  return rows.flatMap((r) => (r.status === "posted" ? (r.postedAt ? [r.postedAt] : []) : r.scheduledAt ? [r.scheduledAt] : []));
 }
 
 /** 予約済みの投稿日時を使うには、これだけ先であること(承認してすぐ投稿されないように) */

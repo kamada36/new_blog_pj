@@ -128,6 +128,7 @@ model Article {
 
   // 運用の自動化が作った、タイトル・メタディスクリプションの変更案と、その評価
   opsProposals OpsProposal[]
+  opsGrowthPlans OpsGrowthPlan[]
 
   // Instagramへの紹介投稿(スライド画像のカルーセル)
   instagramPosts InstagramPost[]
@@ -492,6 +493,8 @@ model InstagramReel {
   durationSec    Float?
   videoError     String?
   videoStartedAt DateTime?
+  /// 投稿のあと自動で作ったリール(動画ができたら、自動で承認する)
+  auto           Boolean       @default(false)
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -538,6 +541,14 @@ model InstagramSetting {
   footerText       String?
   /// キャプションの末尾に付ける、記事への案内文({title} が記事のタイトルになる)
   captionGuide     String?
+
+  // ─── リールの自動作成(フィード投稿の少しあとに、告知リールを自動で作って投稿する) ───
+  /// 自動作成するか
+  reelAuto        Boolean   @default(false)
+  /// フィード投稿から、リールを投稿するまでの時間(時間)。投稿できる時間帯(8〜22時)を外れるときは、翌朝にずらす
+  reelDelayHours  Int       @default(3)
+  /// リールを、フィードにも表示するか(Instagramの share_to_feed)
+  reelShareToFeed Boolean   @default(true)
 }
 
 // ─── 運用の自動化(Search Console・GA4の日次スナップショット) ────────────────────────────────
@@ -636,6 +647,8 @@ model OpsSetting {
   optimizeMode    String   @default("shadow")
   /// 1週間(直近7日)に、変更案を作る・変更する数の上限
   weeklyCap       Int      @default(3)
+  /// 成長のための改善プラン(本文の追記・内部リンクの案。記事は変えない)を、1週間(直近7日)に作る数。0なら作らない
+  growthWeeklyCount Int    @default(3)
   /// 最適化の仕組みを使い始めた日時(シャドーモードの経過日数の表示に使う)
   shadowStartedAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -696,6 +709,29 @@ model OpsAccountDaily {
 
 // 運用の自動化が作った、記事のタイトル(metaTitle)・メタディスクリプションの変更案。
 // 変更したあとは、変更前の28日と変更後の28日を比べて評価し、はっきり悪化していれば、変更前の値へ自動で戻す。
+/// 成長のための改善プラン(表示回数を増やすための、本文の追記・内部リンクの案)。記事は変えず、人が確認して対応する。
+model OpsGrowthPlan {
+  id        String @id @default(cuid())
+  articleId String
+  /// "position"(順位が10〜40位あたりで、上位を狙える) | "orphan"(ほかの記事からのリンクが無い)
+  kind      String
+  /// "open"(対応待ち) | "done"(対応した) | "dismissed"(見送り)
+  status    String @default("open")
+  /// AIが作ったプラン(要点・追記する節・内部リンク)
+  plan      Json
+  /// 作成時の直前28日の実績(表示回数・クリック・順位)と、狙うクエリ
+  baseline  Json?
+  model     String @default("")
+
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  article Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([articleId, createdAt])
+}
+
 model OpsProposal {
   id        String @id @default(cuid())
   articleId String
