@@ -6,7 +6,7 @@ import { hasAutoReelWork } from "./autoWork";
 // 画像を描く処理は、サイト(Next.js)でしか動かないため。確認用のトークンは、AUTH_SECRET から計算する(他のバックグラウンド関数と同じ仕組み)。
 // このファイルは、定期実行の関数に入るため、画像を描く処理(assets.tsx など)は読み込まない。
 
-export const REEL_AUTO_PATH = "/api/instagram/reel-auto";
+export const REEL_AUTO_PATH = "/api/instagram/reel-auto/"; // サイトは末尾にスラッシュを付ける設定(trailingSlash)。付けないと、転送(308)を1回挟む
 const REEL_AUTO_TOKEN_ID = "instagram-reel:auto";
 
 export function reelAutoToken(): string {
