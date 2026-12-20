@@ -9,6 +9,8 @@ import { BarChart } from "@/components/admin/BarChart";
 import { describeDiscordConfig, readDiscordConfig } from "@/lib/ops/discord/config";
 import { loadOptimizeOverview, type ProposalRow } from "@/lib/ops/optimize/overview";
 import { DiscordPanel } from "./DiscordPanel";
+import { loadGrowthOverview, type GrowthRow } from "@/lib/ops/growth/overview";
+import { GrowthPanel, type GrowthEffectItem, type GrowthItem } from "./GrowthPanel";
 import { OptimizePanel, type ProposalItem } from "./OptimizePanel";
 import { RunPanel } from "./RunPanel";
 
@@ -54,6 +56,54 @@ function evaluationText(e: ProposalRow["evaluation"]): string | null {
   return `評価: ${VERDICT_LABEL[e.verdict] ?? e.verdict}${detail}${e.note ? ` ※${e.note}` : ""}`;
 }
 
+function statsText(s: { impressions: number; clicks: number; position: number | null }): string {
+  return `表示${s.impressions}回・クリック${s.clicks}回・${s.position !== null ? `平均${s.position.toFixed(1)}位` : "順位なし"}`;
+}
+
+function toEffectItem(e: NonNullable<GrowthRow["effect"]>): GrowthEffectItem {
+  return {
+    state: e.state,
+    verdict: e.verdict,
+    appliedDate: e.appliedDate,
+    before: e.before ? statsText(e.before) : null,
+    after: e.after ? statsText(e.after) : null,
+    period: e.windowDays > 0 ? `(前後${e.windowDays}日ずつ: ${e.beforeStart}〜${e.beforeEnd} と ${e.afterStart}〜${e.afterEnd})` : null,
+    note: e.note,
+    confounded: e.confounded,
+  };
+}
+
+function toGrowthItem(r: GrowthRow): GrowthItem {
+  return {
+    id: r.id,
+    title: r.title,
+    path: contentPath(r.slug),
+    editPath: `/admin/articles/${r.articleId}`,
+    kind: r.kind,
+    status: r.status,
+    createdAt: formatDateTime(r.createdAt),
+    summary: r.plan.summary,
+    baseline: statsText(r.baseline),
+    current: r.current ? statsText(r.current) : null,
+    queries: r.baseline.queries.slice(0, 4).map((q) => q.query),
+    effect: r.effect ? toEffectItem(r.effect) : null,
+    ops: r.plan.ops.map((o) => ({
+      id: o.id,
+      type: o.type,
+      state: o.state,
+      articleTitle: o.articleTitle,
+      articlePath: contentPath(o.articleSlug),
+      articleEditPath: `/admin/articles/${o.articleId}`,
+      markdown: o.markdown,
+      anchor: o.anchor,
+      context: o.context,
+      targetTitle: o.targetTitle,
+      reason: o.reason,
+      note: o.note,
+    })),
+  };
+}
+
 function toProposalItem(p: ProposalRow): ProposalItem {
   return {
     id: p.id,
@@ -76,7 +126,7 @@ function toProposalItem(p: ProposalRow): ProposalItem {
 }
 
 export default async function AdminOpsPage() {
-  const [report, runs, running, social, optimize] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun(), loadSocialReport(), loadOptimizeOverview()]);
+  const [report, runs, running, social, optimize, growth] = await Promise.all([loadOpsReport(), loadRecentRuns(), hasActiveRun(), loadSocialReport(), loadOptimizeOverview(), loadGrowthOverview()]);
   const gscConfigured = readGscCredentials().credentials !== null;
   const ga4Configured = readGa4PropertyId() !== null;
   const discord = describeDiscordConfig(readDiscordConfig());
@@ -406,6 +456,25 @@ export default async function AdminOpsPage() {
         </p>
         <div className="mt-3">
           <OptimizePanel mode={optimize.settings.mode} weeklyCap={optimize.settings.weeklyCap} paused={optimize.settings.paused} proposals={optimize.proposals.map(toProposalItem)} />
+        </div>
+      </section>
+
+      {/* 成長のための改善プラン */}
+      <section id="growth" className={`mt-6 ${CARD_CLASS}`}>
+        <h2 className="font-display text-sm font-bold">成長のための改善プラン(表示回数を増やす)</h2>
+        <p className="mt-1 text-[11px] text-foreground-muted">
+          検索で10〜40位あたりに出ている記事と、ほかの記事からのリンクが無い記事を選び、AIが「本文に追記する節」と「内部リンク」の編集案を作ります。
+          <strong className="text-foreground">承認するまで、記事は変わりません。</strong>内容を確認して、チェックを入れたものだけ「選んだ編集を反映する」を押すと、記事の本文へ反映されます(反映後も「元に戻す」で戻せます)。
+          {` 直近7日に作ったプラン: ${growth.usedThisWeek} / ${growth.weeklyCount}件・対応待ち: ${growth.open}件`}
+        </p>
+        <p className="mt-1 text-[11px] text-foreground-muted" data-testid="growth-effect-summary">
+          {"効果測定(反映の前後で、同じ日数の表示回数を、サイト全体の増減で補正して比べます。反映後14日で途中経過、28日で確定): "}
+          {growth.effects.measured + growth.effects.waiting === 0
+            ? "まだ反映したプランがありません。"
+            : `比べられたプラン ${growth.effects.measured}件(効果あり ${growth.effects.improved}・変化なし ${growth.effects.flat}・悪化 ${growth.effects.worse}・判断できない ${growth.effects.unclear})、測定待ち ${growth.effects.waiting}件`}
+        </p>
+        <div className="mt-3">
+          <GrowthPanel weeklyCount={growth.weeklyCount} items={growth.rows.map(toGrowthItem)} />
         </div>
       </section>
 
