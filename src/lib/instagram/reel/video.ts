@@ -121,15 +121,6 @@ export function videoParts(pattern: ReelPattern): ReelPartSpec[] {
 /** ffmpeg のフィルタ(動きの定義)。入力は、videoParts の順(0始まり) */
 export function teaserFilter(id: PatternId): string {
   switch (id) {
-    case "text":
-      // 入力: 0=表紙 1=大きな文字 2=小さな文字(案内)
-      return [
-        `${slowZoom("0:v", 0.03)}[bg]`,
-        `[1:v]format=rgba,${fadeIn(0.6, 0.45)}[m]`,
-        `[bg][m]overlay=x='(W-w)/2':y='385-h/2+30*pow(max(0,1-(t-0.6)/0.5),2)':eval=frame[v1]`,
-        `[2:v]format=rgba,${fadeIn(1.9, 0.4)}[s]`,
-        `[v1][s]overlay=x='(W-w)/2':y='505-h/2':eval=frame,format=yuv420p[vout]`,
-      ].join(";");
     case "marker":
       // 入力: 0=表紙 1=手書きの見出し 2=手書きのメモ(矢印つき)。コマ撮りのように、傾きが0.14秒ごとに入れ替わる
       return [
@@ -148,17 +139,26 @@ export function teaserFilter(id: PatternId): string {
         `[2:v]format=rgba,rotate=a='if(lt(t,1.3),0,0.025*sin(2*PI*0.9*(t-1.3)))':c=none,${scaleBy(pop(1.3, 1.1))}[s2]`,
         `[v1][s2]overlay=x='(W-w)/2':y='515-h/2':eval=frame,format=yuv420p[vout]`,
       ].join(";");
-    case "scrap":
-      // 入力: 0=台紙 1=表紙のカード 2=付箋 3=ラベル。カードが上から落ち、付箋がぺたっと貼られ、ラベルが横から入る
+    case "scrap": {
+      // 入力: 0=台紙 1=表紙のカード 2=付箋(1行目だけ) 3=付箋(全文) 4=ラベル。
+      // カードが上から落ちて弾み → 付箋が、ぺたっと貼られて揺れ、1行目が書かれたあとに2行目が書き足され → ラベルが、横から勢いよく入って、揺れて落ち着く。
+      // 貼ったあとも、紙がそよぐように、少しずつ揺れる(コマ撮りのように、傾きが0.17秒ごとに、ごくわずかに入れ替わる)。
+      const swing = (s: number) => `if(lt(t,${s}),0,0.10*exp(-3*(t-${s}))*sin(2*PI*2*(t-${s}))+0.012*(mod(floor(t*6),2)*2-1))`;
+      const slap = "(if(lt(t,1.2),0,if(lt(t,1.4),1.5-0.5*(t-1.2)/0.2,1)))";
+      const second = "(if(lt(t,1.55),0,1+0.07*max(0,1-(t-1.55)/0.2)))";
+      const labelX = "735-w/2+450*pow(max(0,1-(t-1.9)/0.45),2)+if(gt(t,2.35),16*exp(-7*(t-2.35))*sin(2*PI*3*(t-2.35)),0)";
       return [
         `[0:v]format=yuv420p[bg]`,
         `[1:v]format=rgba[card]`,
-        `[bg][card]overlay=x='(W-w)/2':y='430-1300*pow(max(0,1-t/0.6),2)':eval=frame[v1]`,
-        `[2:v]format=rgba,${scaleBy("(if(lt(t,1.2),0,if(lt(t,1.4),1.5-0.5*(t-1.2)/0.2,1)))")}[n]`,
-        `[v1][n]overlay=x='255-w/2':y='430-h/2':eval=frame[v2]`,
-        `[3:v]format=rgba,${fadeIn(1.9, 0.3)}[l]`,
-        `[v2][l]overlay=x='735-w/2+450*pow(max(0,1-(t-1.9)/0.4),2)':y='455-h/2':eval=frame,format=yuv420p[vout]`,
+        `[bg][card]overlay=x='(W-w)/2':y='430-1300*pow(max(0,1-t/0.6),2)-if(gt(t,0.6),26*exp(-9*(t-0.6))*abs(sin(2*PI*2.2*(t-0.6))),0)':eval=frame[v1]`,
+        `[2:v]format=rgba,rotate=a='${swing(1.2)}':c=none,${scaleBy(slap)}[n1]`,
+        `[v1][n1]overlay=x='255-w/2':y='430-h/2':eval=frame:enable='between(t,1.2,1.55)'[v2]`,
+        `[3:v]format=rgba,rotate=a='${swing(1.2)}':c=none,${scaleBy(second)}[n2]`,
+        `[v2][n2]overlay=x='255-w/2':y='430-h/2':eval=frame:enable='gte(t,1.55)'[v3]`,
+        `[4:v]format=rgba,${fadeIn(1.9, 0.25)},rotate=a='if(lt(t,1.9),0,0.03*sin(2*PI*0.8*t)+0.01*(mod(floor(t*6+2),2)*2-1))':c=none[l]`,
+        `[v3][l]overlay=x='${labelX}':y='455-h/2':eval=frame,format=yuv420p[vout]`,
       ].join(";");
+    }
   }
 }
 

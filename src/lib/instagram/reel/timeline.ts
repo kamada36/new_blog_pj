@@ -9,8 +9,9 @@ import { COVER_SCALE, COVER_TOP } from "./patterns";
  * (増やさないと、作成済みの動画が「最新」とみなされ、作り直されない)。
  * 1: 台本のスライドを、1枚ずつ見せるスライドショー(廃止)。 2: 表紙1枚+「NEW!」のポップアップ(廃止)。
  * 3: 表紙を少し小さくして、上の余白に、文字入れ・手書き・ステッカー・スクラップブックの4パターンからランダムに(リールのIDで決まる)。
+ * 4: 「文字入れ風」を外して3パターンに。スクラップブック風の付箋・ラベルの動きを増やした。
  */
-export const REEL_DESIGN_VERSION = 3;
+export const REEL_DESIGN_VERSION = 4;
 
 /** 動画の長さ(秒)。Instagramのリールは3秒から投稿できる。短く、繰り返し再生される長さにする */
 export const REEL_SECONDS = 6;

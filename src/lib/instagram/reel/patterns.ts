@@ -12,7 +12,7 @@ export interface ReelPartSpec {
   ext: "jpg" | "png";
 }
 
-export type PatternId = "text" | "marker" | "sticker" | "scrap";
+export type PatternId = "marker" | "sticker" | "scrap";
 
 export interface ReelPattern {
   id: PatternId;
@@ -24,13 +24,12 @@ export interface ReelPattern {
 const cover: ReelPartSpec = { name: "cover", ext: "jpg" };
 
 export const REEL_PATTERNS: ReelPattern[] = [
-  { id: "text", label: "文字入れ風", parts: [cover, { name: "main", ext: "png" }, { name: "sub", ext: "png" }] },
   { id: "marker", label: "手書きマーカー風", parts: [cover, { name: "head", ext: "png" }, { name: "note", ext: "png" }] },
   { id: "sticker", label: "ステッカー風", parts: [cover, { name: "main", ext: "png" }, { name: "sub", ext: "png" }] },
   {
     id: "scrap",
     label: "スクラップブック風",
-    parts: [cover, { name: "paper", ext: "jpg" }, { name: "card", ext: "png" }, { name: "note", ext: "png" }, { name: "label", ext: "png" }],
+    parts: [cover, { name: "paper", ext: "jpg" }, { name: "card", ext: "png" }, { name: "note1", ext: "png" }, { name: "note", ext: "png" }, { name: "label", ext: "png" }],
   },
 ];
 

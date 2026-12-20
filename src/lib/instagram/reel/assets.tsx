@@ -9,7 +9,7 @@ import type { ReelLook } from "./patterns";
 /**
  * 告知リールの、動かす部品の絵を描く(透明なPNGなど)。パターン(patterns.ts)ごとに、部品が違う。
  * 動画の組み立て(video.ts)は、これらの画像を、ffmpegで動かして重ねるだけ(文字を描く処理は、動画の組み立ての側には持たない)。
- * 文字は、背景の色に負けないよう、白い背景・黒い縁取り・黒い帯のどれかで読みやすくしてある。
+ * 文字は、背景の色に負けないよう、白い背景・黒い縁取り・付箋の黄色い地のどれかで読みやすくしてある。
  * 置く場所は、キャラクターの顔に被らないよう、表紙の上の余白(video.ts の位置を参照)。
  * **デザイン(色・形・文言・大きさ)を変えたら timeline.ts の REEL_DESIGN_VERSION を増やす**(増やさないと、作成済みの動画が「最新」のままになる)。
  */
@@ -42,34 +42,6 @@ const DownArrow = ({ size, color }: { size: number; color: string }) => (
     <path d="M12 3 V19 M5 12 L12 19 L19 12" fill="none" stroke={color} strokeWidth="3.6" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
-
-// ─── A: インスタの文字入れ風 ───────────────────────────────────────
-async function textMain({ copy }: ReelLook): Promise<Buffer> {
-  const f = await font("Noto Sans JP", 700, copy.main, "B");
-  const size = fit(copy.main, 72, 860);
-  return png(
-    <div style={{ width: 1000, height: 170, display: "flex", alignItems: "center", justifyContent: "center", transform: "rotate(-2deg)" }}>
-      <div style={{ display: "flex", padding: "6px 32px 12px", background: "#ffffff", color: "#111111", borderRadius: 28, fontFamily: "B", fontWeight: 700, fontSize: size, lineHeight: 1.25, boxShadow: "0 8px 20px rgba(0,0,0,0.35)" }}>{copy.main}</div>
-    </div>,
-    1000,
-    170,
-    [f]
-  );
-}
-async function textSub({ copy }: ReelLook): Promise<Buffer> {
-  const f = await font("Noto Sans JP", 700, copy.sub, "B");
-  return png(
-    <div style={{ width: 1000, height: 120, display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "8px 34px 12px", background: "rgba(17,17,17,0.88)", color: "#ffffff", borderRadius: 24, fontFamily: "B", fontWeight: 700, fontSize: 46, lineHeight: 1.25, border: "3px solid rgba(255,255,255,0.9)" }}>
-        <div style={{ display: "flex" }}>{copy.sub}</div>
-        <DownArrow size={42} color="#ffffff" />
-      </div>
-    </div>,
-    1000,
-    120,
-    [f]
-  );
-}
 
 // ─── B: 手書きマーカー風 ───────────────────────────────────────────
 async function markerHead({ copy }: ReelLook): Promise<Buffer> {
@@ -183,14 +155,15 @@ async function scrapCard(slide: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
-async function scrapNote({ copy }: ReelLook): Promise<Buffer> {
+/** 付箋。lines=1 のときは、1行目だけ(2行目は透明にして、場所は空けておく)。1行目→全文の順に重ねて、書き足していくように見せる */
+async function scrapNote({ copy }: ReelLook, lines: 1 | 2): Promise<Buffer> {
   const f = await font("Yusei Magic", 400, copy.lines.join(""), "H");
   const size = Math.min(fit(copy.lines[0], 92, 290), fit(copy.lines[1], 92, 290));
   return png(
     <div style={{ width: 440, height: 440, display: "flex", alignItems: "center", justifyContent: "center" }}>
       <div style={{ width: 340, height: 340, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", background: "linear-gradient(170deg, #fff08a, #ffe35c)", boxShadow: "0 12px 22px rgba(60,40,10,0.4)", transform: "rotate(-5deg)", fontFamily: "H", fontSize: size, lineHeight: 1.2, color: "#3b2a1a" }}>
         <div style={{ display: "flex" }}>{copy.lines[0]}</div>
-        <div style={{ display: "flex" }}>{copy.lines[1]}</div>
+        <div style={{ display: "flex", opacity: lines === 2 ? 1 : 0 }}>{copy.lines[1]}</div>
       </div>
     </div>,
     440,
@@ -202,14 +175,14 @@ async function scrapLabel({ copy }: ReelLook): Promise<Buffer> {
   const f = await font("Yusei Magic", 400, copy.sub, "H");
   const size = fit(copy.sub, 60, 470);
   return png(
-    <div style={{ width: 640, height: 180, display: "flex", alignItems: "center", justifyContent: "center" }}>
+    <div style={{ width: 640, height: 220, display: "flex", alignItems: "center", justifyContent: "center" }}>
       <div style={{ display: "flex", position: "relative", padding: "20px 44px 24px", background: "#fffdf5", boxShadow: "0 10px 20px rgba(60,40,10,0.4)", transform: "rotate(3deg)", fontFamily: "H", fontSize: size, color: "#3b2a1a" }}>
         <div style={{ display: "flex", position: "absolute", top: -16, left: 230, width: 120, height: 34, background: "rgba(244,213,107,0.85)", transform: "rotate(-4deg)" }} />
         <div style={{ display: "flex" }}>{copy.sub}</div>
       </div>
     </div>,
     640,
-    180,
+    220,
     [f]
   );
 }
@@ -222,15 +195,14 @@ export async function renderPart(look: ReelLook, name: string, slide: () => Prom
   const asJpeg = (body: Buffer) => ({ body, contentType: "image/jpeg" });
   if (name === "cover") return asJpeg(await composeScene(await slide()));
   switch (`${look.pattern.id}:${name}`) {
-    case "text:main": return asPng(await textMain(look));
-    case "text:sub": return asPng(await textSub(look));
     case "marker:head": return asPng(await markerHead(look));
     case "marker:note": return asPng(await markerNote(look));
     case "sticker:main": return asPng(await stickerMain(look));
     case "sticker:sub": return asPng(await stickerSub(look));
     case "scrap:paper": return asJpeg(await scrapPaper());
     case "scrap:card": return asPng(await scrapCard(await slide()));
-    case "scrap:note": return asPng(await scrapNote(look));
+    case "scrap:note1": return asPng(await scrapNote(look, 1));
+    case "scrap:note": return asPng(await scrapNote(look, 2));
     case "scrap:label": return asPng(await scrapLabel(look));
     default: throw new Error(`部品「${look.pattern.id}:${name}」は、ありません。`);
   }
