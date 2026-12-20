@@ -28,6 +28,8 @@ export interface ReelRow {
   videoUrl: string | null;
   coverUrl: string | null;
   durationSec: number | null;
+  /** 動画の見せ方(パターン)の名前 */
+  lookLabel: string;
   /** 動画が、いまの台本・設定と合っていない(動画の作り直しが必要) */
   stale: boolean;
   caption: string;
@@ -149,7 +151,7 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
               {building ? "動画を作っています…" : reel.stale && reel.videoStatus === "ready" ? "動画が古くなっています" : "動画は、まだありません"}
             </div>
           )}
-          {reel.durationSec != null && videoReady && <p className="mt-1 text-center text-xs text-foreground-muted">{Math.round(reel.durationSec)}秒</p>}
+          {reel.durationSec != null && videoReady && <p className="mt-1 text-center text-xs text-foreground-muted">{Math.round(reel.durationSec)}秒 · {reel.lookLabel}</p>}
         </div>
 
         <div className="min-w-0 flex-1">

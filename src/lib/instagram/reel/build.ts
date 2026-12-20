@@ -28,8 +28,9 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
       throw new Error("部品の画像が最新ではありません。「動画を作り直す」を、もう一度押してください。");
     }
 
-    const [base, badge, hint, star] = await Promise.all(target.reel.sceneKeys.map(downloadScene));
-    const { video, durationSec } = await buildTeaserVideo({ base, badge, hint, star });
+    const bodies = await Promise.all(target.reel.sceneKeys.map(downloadScene));
+    const parts = Object.fromEntries(target.look.pattern.parts.map((p, i) => [p.name, bodies[i]]));
+    const { video, durationSec } = await buildTeaserVideo(target.look.pattern, parts);
     const key = videoKeyOf(reelId, target.hash);
     await putObjectToR2(key, video, "video/mp4", "public, max-age=31536000, immutable");
 

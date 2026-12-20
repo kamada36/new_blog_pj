@@ -5,14 +5,15 @@ import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { cpus, freemem, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { REEL_HEIGHT, REEL_WIDTH } from "./format";
+import type { PatternId, ReelPartSpec, ReelPattern } from "./patterns";
 import { REEL_SECONDS } from "./timeline";
 
-// 告知リールの部品の画像(表紙・ポップアップ・案内・キラキラ)から、動画(MP4)を、ffmpegで組み立てる。
+// 告知リールの部品の画像(表紙・文字・ステッカーなど。パターンごとに違う)から、動画(MP4)を、ffmpegで組み立てる。
 // ffmpeg は npm の ffmpeg-static が持つ実行ファイルを使う(Netlifyでは、バックグラウンド関数に同梱する。netlify.toml の included_files)。
 // この関数の中で `import "ffmpeg-static"` はしない: 関数は esbuild で1つのファイルにまとめるため、実行ファイルの場所を、まとめたファイルの位置から探してしまう。
 // 代わりに、実行時に、決まった場所から探す(findFfmpeg)。
 //
-// 動画は、表紙をゆっくりズームさせ、その上に、ポップアップ・キラキラ・案内を、動きをつけて重ねたもの(約6秒、180フレーム)。
+// 動画は、表紙をゆっくりズームさせ、その上に、文字・ステッカーなどを、動きをつけて重ねたもの(約6秒、180フレーム)。
 // 以前の、複数のシーンをつなぐ方式(1000フレーム超)より、処理が軽い。
 
 const FPS = 30;
@@ -96,96 +97,105 @@ function run(binary: string, args: string[], options: { cwd: string; timeoutMs: 
 }
 
 // ─── 動きの設計 ─────────────────────────────────────────────────────────
+// パターンごとに、部品の画像を、ffmpegのフィルタで動かして重ねる。位置は、すべて画面の中心(px)で書く。
+// 文字は、キャラクターの顔に被らないよう、表紙の上の余白(COVER_TOP より上。上端は、Instagramの上のボタンに重ならない約270pxより下)に置く。
 
-/** ポップアップの大きさ(部品の画像に対する倍率)と、画面の中の位置(中心。px)。上端は、Instagramの上のボタンに重ならないよう、約270pxより下 */
-const BADGE = { scale: 0.6, x: 790, y: 440 };
-/** 案内の中心の高さ(px)。表紙の下の帯の上 */
-const HINT_Y = 1575;
-/** キラキラ: 中心の位置(px)・大きさ(部品の画像に対する倍率)・瞬きのずれ(位相) */
-const STARS = [
-  { x: 270, y: 380, size: 0.7, phase: 0 },
-  { x: 1010, y: 330, size: 0.5, phase: 1.7 },
-  { x: 960, y: 760, size: 0.6, phase: 3.1 },
-  { x: 150, y: 700, size: 0.4, phase: 4.4 },
-];
-/** ポップアップが出る時刻(秒)と、案内が出る時刻 */
-const BADGE_AT = 0.5;
-const HINT_AT = 1.6;
+/** 弾みながら現れる大きさの倍率(時刻 t の式)。s まで0 → 0.22秒で over 倍まで急に大きく → 0.18秒で1倍に戻る。式の中の , は、式全体を単引用符で囲んで渡す */
+const pop = (s: number, over = 1.15) =>
+  `if(lt(t,${s}),0,if(lt(t,${s + 0.22}),(t-${s})/0.22*${over},if(lt(t,${s + 0.4}),${over}-${(over - 1).toFixed(2)}*(t-${s + 0.22})/0.18,1)))`;
+/** 大きさの倍率の式 k で、部品の画像を拡大縮小する(毎フレーム) */
+const scaleBy = (k: string) => `scale=w='max(2,round(iw*${k}))':h='max(2,round(ih*${k}))':eval=frame`;
+/** 時刻 s から d 秒かけて、ふわっと現れる(透明度) */
+const fadeIn = (s: number, d: number) => `fade=t=in:st=${s}:d=${d}:alpha=1`;
 
-/**
- * ポップアップの大きさの倍率(時刻 t の式)。BADGE_AT まで0 → 0.3秒で1.18倍まで急に大きく → 0.2秒で1倍に戻る(弾む) → その後は、ゆっくり脈打つ。
- * ffmpeg の式の中の , は、式全体を単引用符で囲んで渡す(引数をそのまま渡すので、シェルの引用は要らない)。
- */
-const POP = `if(lt(t,${BADGE_AT}),0,if(lt(t,${BADGE_AT + 0.3}),(t-${BADGE_AT})/0.3*1.18,if(lt(t,${BADGE_AT + 0.5}),1.18-0.18*(t-${BADGE_AT + 0.3})/0.2,1+0.035*sin(2*PI*(t-${BADGE_AT + 0.5})*1.5))))`;
-
-/** ffmpeg のフィルタ(動きの定義)。入力: 0=表紙(1枚) 1=ポップアップ 2=案内 3=キラキラ */
-export function teaserFilter(): string {
-  const parts: string[] = [];
-  // 表紙: 6秒かけて、6%だけゆっくり拡大する。元の画像を先に大きくしておくと、動きがなめらかになる(画素の丸めによる、ちらつきを防ぐ)
-  parts.push(
-    `[0:v]scale=${REEL_WIDTH * 3}:${REEL_HEIGHT * 3}:flags=bicubic,zoompan=z='1+0.06*on/${REEL_SECONDS * FPS - 1}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${REEL_SECONDS * FPS}:s=${REEL_WIDTH}x${REEL_HEIGHT}:fps=${FPS},format=yuv420p[bg]`
-  );
-  // ポップアップ: 出る時刻に、弾みながら大きくなり、その後は、少し揺れる
-  parts.push(
-    `[1:v]format=rgba,rotate=a='if(lt(t,${BADGE_AT}),0,0.045*sin(2*PI*1.3*(t-${BADGE_AT})))':c=none,scale=w='max(2,round(iw*${BADGE.scale}*${POP}))':h='max(2,round(ih*${BADGE.scale}*${POP}))':eval=frame[badge]`
-  );
-  parts.push(`[bg][badge]overlay=x='${BADGE.x}-w/2':y='${BADGE.y}-h/2+if(gt(t,${BADGE_AT + 0.5}),12*sin(2*PI*(t-${BADGE_AT + 0.5})*1.2),0)':eval=frame[v1]`);
-  // 案内: 少しあとで、ふわっと現れ、ゆっくり上下に揺れる
-  parts.push(`[2:v]format=rgba,fade=t=in:st=${HINT_AT}:d=0.4:alpha=1[hint]`);
-  parts.push(`[v1][hint]overlay=x='(W-w)/2':y='${HINT_Y}-h/2+6*sin(2*PI*t*1.5)':eval=frame[v2]`);
-  // キラキラ: ポップアップが出たあと、位置ごとにずらして、大きくなったり小さくなったりを繰り返す
-  parts.push(`[3:v]split=${STARS.length}${STARS.map((_, i) => `[s${i}]`).join("")}`);
-  let last = "v2";
-  STARS.forEach((star, i) => {
-    const k = `gte(t,${BADGE_AT})*${star.size}*max(0,sin(2*PI*0.9*t+${star.phase}))`;
-    parts.push(`[s${i}]format=rgba,scale=w='max(2,round(iw*${k}))':h='max(2,round(ih*${k}))':eval=frame[st${i}]`);
-    parts.push(`[${last}][st${i}]overlay=x='${star.x}-w/2':y='${star.y}-h/2':eval=frame[v${i + 3}]`);
-    last = `v${i + 3}`;
-  });
-  parts.push(`[${last}]format=yuv420p[vout]`);
-  return parts.join(";");
+/** 表紙(背景)を、6秒かけて、ゆっくり少しだけ拡大する。元の画像を先に大きくしておくと、動きがなめらかになる(画素の丸めによる、ちらつきを防ぐ) */
+function slowZoom(input: string, amount: number): string {
+  return `[${input}]scale=${REEL_WIDTH * 3}:${REEL_HEIGHT * 3}:flags=bicubic,zoompan=z='1+${amount}*on/${REEL_SECONDS * FPS - 1}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${REEL_SECONDS * FPS}:s=${REEL_WIDTH}x${REEL_HEIGHT}:fps=${FPS},format=yuv420p`;
 }
 
-/** 動画を作る ffmpeg の引数(部品の画像は、同じフォルダの base.jpg・badge.png・hint.png・star.png) */
-export function teaserArgs(output: string): string[] {
-  const loop = (file: string) => ["-loop", "1", "-framerate", String(FPS), "-t", String(REEL_SECONDS), "-i", file];
+/** 動画に使う部品(入力の順)。スクラップブック風は、表紙をカードの中に入れているので、表紙(cover)は動画には使わない */
+export function videoParts(pattern: ReelPattern): ReelPartSpec[] {
+  return pattern.id === "scrap" ? pattern.parts.filter((p) => p.name !== "cover") : pattern.parts;
+}
+
+/** ffmpeg のフィルタ(動きの定義)。入力は、videoParts の順(0始まり) */
+export function teaserFilter(id: PatternId): string {
+  switch (id) {
+    case "marker":
+      // 入力: 0=表紙 1=手書きの見出し 2=手書きのメモ(矢印つき)。コマ撮りのように、傾きが0.14秒ごとに入れ替わる
+      return [
+        `${slowZoom("0:v", 0.03)}[bg]`,
+        `[1:v]format=rgba,rotate=a='0.028*(mod(floor(t*7),2)*2-1)':c=none,${scaleBy(pop(0.5, 1.2))}[h]`,
+        `[bg][h]overlay=x='(W-w)/2':y='380-h/2':eval=frame[v1]`,
+        `[2:v]format=rgba,${fadeIn(1.7, 0.3)},rotate=a='0.03*(mod(floor(t*7+3),2)*2-1)':c=none[n]`,
+        `[v1][n]overlay=x='(W-w)/2':y='565-h/2+if(gt(t,2),6*abs(sin(2*PI*t*1.3)),0)':eval=frame,format=yuv420p[vout]`,
+      ].join(";");
+    case "sticker":
+      // 入力: 0=表紙 1=大きなステッカー 2=小さなステッカー。少し傾けて、ゆっくり揺れる
+      return [
+        `${slowZoom("0:v", 0.03)}[bg]`,
+        `[1:v]format=rgba,rotate=a='if(lt(t,0.5),0,0.03*sin(2*PI*1.0*(t-0.5)))':c=none,${scaleBy(pop(0.5, 1.12))}[s1]`,
+        `[bg][s1]overlay=x='(W-w)/2':y='385-h/2':eval=frame[v1]`,
+        `[2:v]format=rgba,rotate=a='if(lt(t,1.3),0,0.025*sin(2*PI*0.9*(t-1.3)))':c=none,${scaleBy(pop(1.3, 1.1))}[s2]`,
+        `[v1][s2]overlay=x='(W-w)/2':y='515-h/2':eval=frame,format=yuv420p[vout]`,
+      ].join(";");
+    case "scrap": {
+      // 入力: 0=台紙 1=表紙のカード 2=付箋(1行目だけ) 3=付箋(全文) 4=ラベル。
+      // カードが上から落ちて弾み → 付箋が、ぺたっと貼られて揺れ、1行目が書かれたあとに2行目が書き足され → ラベルが、横から勢いよく入って、揺れて落ち着く。
+      // 貼ったあとも、紙がそよぐように、少しずつ揺れる(コマ撮りのように、傾きが0.17秒ごとに、ごくわずかに入れ替わる)。
+      const swing = (s: number) => `if(lt(t,${s}),0,0.10*exp(-3*(t-${s}))*sin(2*PI*2*(t-${s}))+0.012*(mod(floor(t*6),2)*2-1))`;
+      const slap = "(if(lt(t,1.2),0,if(lt(t,1.4),1.5-0.5*(t-1.2)/0.2,1)))";
+      const second = "(if(lt(t,1.55),0,1+0.07*max(0,1-(t-1.55)/0.2)))";
+      const labelX = "735-w/2+450*pow(max(0,1-(t-1.9)/0.45),2)+if(gt(t,2.35),16*exp(-7*(t-2.35))*sin(2*PI*3*(t-2.35)),0)";
+      return [
+        `[0:v]format=yuv420p[bg]`,
+        `[1:v]format=rgba[card]`,
+        `[bg][card]overlay=x='(W-w)/2':y='430-1300*pow(max(0,1-t/0.6),2)-if(gt(t,0.6),26*exp(-9*(t-0.6))*abs(sin(2*PI*2.2*(t-0.6))),0)':eval=frame[v1]`,
+        `[2:v]format=rgba,rotate=a='${swing(1.2)}':c=none,${scaleBy(slap)}[n1]`,
+        `[v1][n1]overlay=x='255-w/2':y='430-h/2':eval=frame:enable='between(t,1.2,1.55)'[v2]`,
+        `[3:v]format=rgba,rotate=a='${swing(1.2)}':c=none,${scaleBy(second)}[n2]`,
+        `[v2][n2]overlay=x='255-w/2':y='430-h/2':eval=frame:enable='gte(t,1.55)'[v3]`,
+        `[4:v]format=rgba,${fadeIn(1.9, 0.25)},rotate=a='if(lt(t,1.9),0,0.03*sin(2*PI*0.8*t)+0.01*(mod(floor(t*6+2),2)*2-1))':c=none[l]`,
+        `[v3][l]overlay=x='${labelX}':y='455-h/2':eval=frame,format=yuv420p[vout]`,
+      ].join(";");
+    }
+  }
+}
+
+/** 動画を作る ffmpeg の引数(部品の画像は、同じフォルダの「名前.拡張子」) */
+export function teaserArgs(pattern: ReelPattern, output: string): string[] {
+  const parts = videoParts(pattern);
+  const loop = (p: ReelPartSpec) => ["-loop", "1", "-framerate", String(FPS), "-t", String(REEL_SECONDS), "-i", `${p.name}.${p.ext}`];
   return [
     // -stats: 進み具合(frame=…)を標準エラーに出す。時間切れ・失敗のときの原因調べに使う
     "-y", "-hide_banner", "-loglevel", "error", "-stats",
     "-filter_threads", String(THREADS), "-filter_complex_threads", "1",
-    "-i", "base.jpg",
-    ...loop("badge.png"), ...loop("hint.png"), ...loop("star.png"),
+    ...parts.flatMap(loop),
     // 音声は、無音のAAC。Instagramが音声のない動画を弾くことがないよう、念のため付ける(BGMは、あとで差し替えられる)
     "-f", "lavfi", "-t", String(REEL_SECONDS), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-    "-filter_complex", teaserFilter(), "-map", "[vout]", "-map", "4:a",
+    "-filter_complex", teaserFilter(pattern.id), "-map", "[vout]", "-map", `${parts.length}:a`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", String(THREADS), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
     "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-shortest", "-t", String(REEL_SECONDS), "-movflags", "+faststart",
     output,
   ];
 }
 
-export interface TeaserParts {
-  base: Buffer;
-  badge: Buffer;
-  hint: Buffer;
-  star: Buffer;
-}
-
-/** 部品の画像から、告知リールのMP4を組み立てる。長さ(秒)も返す。 */
-export async function buildTeaserVideo(parts: TeaserParts): Promise<{ video: Buffer; durationSec: number }> {
+/** 部品の画像から、告知リールのMP4を組み立てる。parts は、部品の名前 → 画像。長さ(秒)も返す。 */
+export async function buildTeaserVideo(pattern: ReelPattern, parts: Record<string, Buffer>): Promise<{ video: Buffer; durationSec: number }> {
   const binary = await usableFfmpeg();
   // 原因調べのために、動かす環境(見かけのコア数・メモリ・スレッド数)を残す
-  console.log(`[instagram-reel] ffmpeg: ${binary} / コア数 ${cpus().length}, 空きメモリ ${Math.round(freemem() / 1048576)}MB, スレッド ${THREADS}`);
+  console.log(`[instagram-reel] ffmpeg: ${binary} / パターン ${pattern.id} / コア数 ${cpus().length}, 空きメモリ ${Math.round(freemem() / 1048576)}MB, スレッド ${THREADS}`);
   const dir = await mkdtemp(join(tmpdir(), "reel-"));
   const startedAt = Date.now();
   try {
-    await Promise.all([
-      writeFile(join(dir, "base.jpg"), parts.base),
-      writeFile(join(dir, "badge.png"), parts.badge),
-      writeFile(join(dir, "hint.png"), parts.hint),
-      writeFile(join(dir, "star.png"), parts.star),
-    ]);
-    await run(binary, teaserArgs("reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て" });
+    await Promise.all(
+      videoParts(pattern).map((p) => {
+        const body = parts[p.name];
+        if (!body) throw new Error(`部品「${p.name}」がありません。`);
+        return writeFile(join(dir, `${p.name}.${p.ext}`), body);
+      })
+    );
+    await run(binary, teaserArgs(pattern, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て" });
     console.log(`[instagram-reel] 組み立て: ${Date.now() - startedAt}ms`);
     return { video: await readFile(join(dir, "reel.mp4")), durationSec: REEL_SECONDS };
   } finally {

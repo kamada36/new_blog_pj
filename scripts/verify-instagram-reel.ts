@@ -35,7 +35,8 @@ async function main() {
   const { publishReel } = await import("../src/lib/instagram/reel/publish");
   const { publishDuePosts } = await import("../src/lib/instagram/publish");
   const { loadReelTarget } = await import("../src/lib/instagram/reel/target");
-  const { REEL_PART_COUNT, REEL_SECONDS } = await import("../src/lib/instagram/reel/timeline");
+  const { REEL_SECONDS } = await import("../src/lib/instagram/reel/timeline");
+  const { lookFor } = await import("../src/lib/instagram/reel/patterns");
   const { buildReelCaption } = await import("../src/lib/instagram/reel/format");
   const bundled = Boolean(process.env.REEL_BUNDLE);
   const reelBackground = (await import(bundled ? "../netlify/functions/instagram-reel-background.mjs" : "../netlify/functions-src/instagram-reel-background")).default as (req: Request) => Promise<void>;
@@ -91,7 +92,7 @@ async function main() {
   try {
     // ── 作成(1つの投稿に1本まで) ──
     const created = await createReel(post.id);
-    assert.equal(created.sceneCount, REEL_PART_COUNT);
+    assert.equal(created.sceneCount, lookFor(created.id).pattern.parts.length);
     await assert.rejects(() => createReel(post.id), /すでに/);
     await assert.rejects(() => createReel(draftPost.id), /投稿し終えた/);
     const reel0 = await prisma.instagramReel.findUniqueOrThrow({ where: { id: created.id } });
@@ -102,7 +103,7 @@ async function main() {
     // ── 部品の画像(2個ずつ・並行。本番の画面と同じ分け方) ──
     const target0 = await loadReelTarget(created.id);
     const t0 = Date.now();
-    await Promise.all([0, 2].map((from) => renderReelPages(created.id, from, Math.min(2, created.sceneCount - from))));
+    await Promise.all(Array.from({ length: Math.ceil(created.sceneCount / 2) }, (_, i) => i * 2).map((from) => renderReelPages(created.id, from, Math.min(2, created.sceneCount - from))));
     console.log(`部品の画像 ${created.sceneCount} 個を描きました(${Date.now() - t0}ms)`);
     await assert.rejects(() => renderReelPages(created.id, 99, 1), /指定が正しくありません/);
 
