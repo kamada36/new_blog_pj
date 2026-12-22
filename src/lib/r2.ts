@@ -1,5 +1,5 @@
 import "server-only";
-import { S3Client, PutObjectCommand, DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { randomUUID } from "crypto";
 import path from "path";
 
@@ -115,6 +115,13 @@ export async function deleteFileFromR2(key: string): Promise<void> {
   await getClient().send(new DeleteObjectCommand({ Bucket: getBucketName(), Key: key }));
 }
 
+/** R2のオブジェクトの中身を取得する(公開URLを経由せず、接続情報で直接読む)。 */
+export async function getObjectFromR2(key: string, timeoutMs = 60_000): Promise<Buffer> {
+  const res = await getClient().send(new GetObjectCommand({ Bucket: getBucketName(), Key: key }), { abortSignal: AbortSignal.timeout(timeoutMs) });
+  if (!res.Body) throw new Error(`R2のオブジェクトの中身が空です: ${key}`);
+  return Buffer.from(await res.Body.transformToByteArray());
+}
+
 export type R2Object = {
   key: string;
   size: number;
@@ -126,7 +133,7 @@ export type R2Object = {
  * 既にR2へ直接アップロードされている画像(WordPress移行分等)をMediaテーブルへ
  * 取り込む際の一覧取得に使う。
  */
-export async function listAllR2Objects(): Promise<R2Object[]> {
+export async function listAllR2Objects(prefix?: string): Promise<R2Object[]> {
   const client = getClient();
   const bucket = getBucketName();
   const objects: R2Object[] = [];
@@ -134,7 +141,7 @@ export async function listAllR2Objects(): Promise<R2Object[]> {
 
   do {
     const res = await client.send(
-      new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: continuationToken, MaxKeys: 1000 })
+      new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: continuationToken, MaxKeys: 1000, ...(prefix ? { Prefix: prefix } : {}) })
     );
     for (const obj of res.Contents ?? []) {
       if (obj.Key && typeof obj.Size === "number") {

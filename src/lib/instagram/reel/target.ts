@@ -17,8 +17,9 @@ export function sceneKey(reelId: string, hash: string, index: number): string {
   return `instagram/reel/${reelId}/${hash}-${part.name}.${part.ext}`;
 }
 
-export function videoKeyOf(reelId: string, hash: string): string {
-  return `instagram/reel/${reelId}/${hash}.mp4`;
+/** 完成した動画のR2のキー。build を付けると、作り直すたびに別のキーになる(同じキーだと、CDNの古い動画(別のBGM)が残るため) */
+export function videoKeyOf(reelId: string, hash: string, build = ""): string {
+  return `instagram/reel/${reelId}/${hash}${build ? `-${build}` : ""}.mp4`;
 }
 
 export function stringList(value: unknown): string[] {
