@@ -33,7 +33,7 @@ export function ReelAutoPanel({ initial, min, max }: { initial: ReelAutoValues; 
       <h2 className="text-sm font-bold">自動作成の設定</h2>
       <p className="mt-1 text-xs text-foreground-muted">
         オンにすると、フィード(カルーセル)を投稿したあと、その投稿の告知リールを自動で作り、自動で承認して、下の時間後に投稿します(確認なしで投稿されます)。
-        見せ方は、9通りの中から自動で選ばれます。投稿できる時間帯は日本時間の8〜22時で、外れるときは、翌朝(8〜10時のどこか)になります。
+        見せ方は、9通りの中から自動で選ばれます。投稿できる時間帯は日本時間の8〜22時で、外れるときは、翌朝(8〜10時のどこか)になります。投稿の処理は毎時0分に行うため、実際の投稿は、次の0分の回です。
         オンにした時点で24時間以内に投稿したフィードから、対象になります(それより前の投稿は、対象外です)。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
