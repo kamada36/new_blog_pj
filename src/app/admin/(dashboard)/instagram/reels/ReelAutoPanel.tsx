@@ -8,6 +8,7 @@ export interface ReelAutoValues {
   auto: boolean;
   delayHours: number;
   shareToFeed: boolean;
+  bgm: boolean;
 }
 
 /** リールの自動作成の設定。オンにすると、フィードの投稿のあと、その投稿の告知リールを自動で作って、指定の時間後に投稿する。 */
@@ -56,6 +57,10 @@ export function ReelAutoPanel({ initial, min, max }: { initial: ReelAutoValues; 
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={values.shareToFeed} onChange={(e) => setValues({ ...values, shareToFeed: e.target.checked })} />
           <span>リールをフィードにも表示する</span>
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={values.bgm} onChange={(e) => setValues({ ...values, bgm: e.target.checked })} />
+          <span>BGMを付ける(音源がある間)</span>
         </label>
       </div>
       <div className="mt-3 flex items-center gap-3">

@@ -4,6 +4,7 @@ import { accessSync, constants } from "node:fs";
 import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { cpus, freemem, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pickStartSec } from "./bgm";
 import { REEL_HEIGHT, REEL_WIDTH } from "./format";
 import type { PatternId, ReelPartSpec, ReelPattern } from "./patterns";
 import { REEL_SECONDS } from "./timeline";
@@ -162,26 +163,66 @@ export function teaserFilter(id: PatternId): string {
   }
 }
 
-/** 動画を作る ffmpeg の引数(部品の画像は、同じフォルダの「名前.拡張子」) */
-export function teaserArgs(pattern: ReelPattern, output: string): string[] {
+/** BGMの音源を置くファイル名(拡張子は付けない。ffmpegは、中身から形式を判断する) */
+const BGM_FILE = "bgm.audio";
+
+/**
+ * BGMの音声のフィルタ。音源ごとの音量の差をそろえ(loudnorm。Instagramの標準的な音量に近い -14 LUFS)、頭は0.2秒、終わりは0.9秒かけて、音を出し入れする。
+ * 入力の音声は、曲の途中から、動画の長さぶんだけ切り出したもの(teaserArgs の -ss / -t)。
+ */
+export function bgmFilter(index: number): string {
+  return `[${index}:a]aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.2,afade=t=out:st=${REEL_SECONDS - 0.9}:d=0.9,apad[aout]`;
+}
+
+/** 動画を作る ffmpeg の引数(部品の画像は、同じフォルダの「名前.拡張子」)。bgm があれば、音声はBGM(曲の startSec 秒目から)、無ければ無音 */
+export function teaserArgs(pattern: ReelPattern, output: string, bgm?: { startSec: number }): string[] {
   const parts = videoParts(pattern);
   const loop = (p: ReelPartSpec) => ["-loop", "1", "-framerate", String(FPS), "-t", String(REEL_SECONDS), "-i", `${p.name}.${p.ext}`];
+  const audioInput = bgm
+    ? ["-ss", String(bgm.startSec), "-t", String(REEL_SECONDS), "-i", BGM_FILE]
+    : // 音声は、無音のAAC。Instagramが音声のない動画を弾くことがないよう、念のため付ける
+      ["-f", "lavfi", "-t", String(REEL_SECONDS), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"];
   return [
     // -stats: 進み具合(frame=…)を標準エラーに出す。時間切れ・失敗のときの原因調べに使う
     "-y", "-hide_banner", "-loglevel", "error", "-stats",
     "-filter_threads", String(THREADS), "-filter_complex_threads", "1",
     ...parts.flatMap(loop),
-    // 音声は、無音のAAC。Instagramが音声のない動画を弾くことがないよう、念のため付ける(BGMは、あとで差し替えられる)
-    "-f", "lavfi", "-t", String(REEL_SECONDS), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-    "-filter_complex", teaserFilter(pattern.id), "-map", "[vout]", "-map", `${parts.length}:a`,
+    ...audioInput,
+    "-filter_complex", bgm ? `${teaserFilter(pattern.id)};${bgmFilter(parts.length)}` : teaserFilter(pattern.id), "-map", "[vout]", "-map", bgm ? "[aout]" : `${parts.length}:a`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", String(THREADS), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
     "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-shortest", "-t", String(REEL_SECONDS), "-movflags", "+faststart",
     output,
   ];
 }
 
-/** 部品の画像から、告知リールのMP4を組み立てる。parts は、部品の名前 → 画像。長さ(秒)も返す。 */
-export async function buildTeaserVideo(pattern: ReelPattern, parts: Record<string, Buffer>): Promise<{ video: Buffer; durationSec: number }> {
+/** 音源の長さ(秒)。ffprobe が無いので、ffmpeg -i の表示(Duration: 00:02:31.45)から読む。読めなければ null */
+function probeDuration(binary: string, cwd: string): Promise<number | null> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(binary, ["-hide_banner", "-i", BGM_FILE], { cwd, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(0, 6000);
+    });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+    const done = () => {
+      clearTimeout(timer);
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+      resolvePromise(m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null);
+    };
+    child.on("error", done);
+    child.on("close", done);
+  });
+}
+
+/**
+ * 部品の画像から、告知リールのMP4を組み立てる。parts は、部品の名前 → 画像。長さ(秒)も返す。
+ * bgm(音源の中身)があれば、曲のランダムな位置から、動画の長さぶんをBGMにする。BGMで失敗したら、無音で作り直す(bgmUsed が false になる)。
+ */
+export async function buildTeaserVideo(
+  pattern: ReelPattern,
+  parts: Record<string, Buffer>,
+  bgm?: Buffer | null
+): Promise<{ video: Buffer; durationSec: number; bgmUsed: boolean }> {
   const binary = await usableFfmpeg();
   // 原因調べのために、動かす環境(見かけのコア数・メモリ・スレッド数)を残す
   console.log(`[instagram-reel] ffmpeg: ${binary} / パターン ${pattern.id} / コア数 ${cpus().length}, 空きメモリ ${Math.round(freemem() / 1048576)}MB, スレッド ${THREADS}`);
@@ -204,9 +245,21 @@ export async function buildTeaserVideo(pattern: ReelPattern, parts: Record<strin
       put("main", join(dir, "main.png")),
       put("sub", join(dir, "sub.png")),
     ]);
-    await run(binary, teaserArgs(pattern, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て" });
+    let bgmUsed = false;
+    if (bgm) {
+      try {
+        await writeFile(join(dir, "bgm.audio"), bgm);
+        const startSec = pickStartSec((await probeDuration(binary, dir)) ?? 0);
+        await run(binary, teaserArgs(pattern, "reel.mp4", { startSec }), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て(BGMあり)" });
+        bgmUsed = true;
+        console.log(`[instagram-reel] BGM: 曲の ${startSec}秒目から`);
+      } catch (error) {
+        console.error("[instagram-reel] BGMを入れられなかったため、無音で作り直します:", error);
+      }
+    }
+    if (!bgmUsed) await run(binary, teaserArgs(pattern, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て" });
     console.log(`[instagram-reel] 組み立て: ${Date.now() - startedAt}ms`);
-    return { video: await readFile(join(dir, "reel.mp4")), durationSec: REEL_SECONDS };
+    return { video: await readFile(join(dir, "reel.mp4")), durationSec: REEL_SECONDS, bgmUsed };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

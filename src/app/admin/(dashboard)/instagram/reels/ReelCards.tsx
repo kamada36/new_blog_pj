@@ -32,6 +32,8 @@ export interface ReelRow {
   lookLabel: string;
   /** 投稿のあと、自動で作ったリール */
   auto: boolean;
+  /** 動画に入れたBGMの名前(無音なら null) */
+  bgmName: string | null;
   /** 動画が、いまの台本・設定と合っていない(動画の作り直しが必要) */
   stale: boolean;
   caption: string;
@@ -153,7 +155,7 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
               {building ? "動画を作っています…" : reel.stale && reel.videoStatus === "ready" ? "動画が古くなっています" : "動画は、まだありません"}
             </div>
           )}
-          {reel.durationSec != null && videoReady && <p className="mt-1 text-center text-xs text-foreground-muted">{Math.round(reel.durationSec)}秒 · {reel.lookLabel}</p>}
+          {reel.durationSec != null && videoReady && <p className="mt-1 text-center text-xs text-foreground-muted">{Math.round(reel.durationSec)}秒 · {reel.lookLabel}{reel.bgmName ? ` · ♪ ${reel.bgmName}` : " · 無音"}</p>}
         </div>
 
         <div className="min-w-0 flex-1">
