@@ -60,3 +60,6 @@ next-env.d.ts
 
 # SEOデータ連携リライトの中間データ・分析レポート・サジェストのキャッシュ(scripts/seo-rewrite.ts / 管理画面のSEO連携)
 /tmp/
+
+# リールのBGMの音源を、R2へ上げる前に一時的に置く場所(音源のファイルは、Gitに入れない)
+/bgm-inbox/
