@@ -230,6 +230,14 @@ async function main() {
       assert.equal(pickAutoReelTime({ ...base, postedAt: jst("2026-12-21T10:00:00"), now: jst("2026-12-21T15:00:00") }).getTime(), jst("2026-12-21T15:10:00").getTime(), "間に合わなければ、いまから10分後");
       assert.equal(pickAutoReelTime({ delayHours: 99, postedAt: jst("2026-12-21T08:00:00"), now: jst("2026-12-21T08:01:00"), random: () => 0 }).getTime(), jst("2026-12-21T20:00:00").getTime(), "時間は12時間まで(99を指定しても、8:00の12時間後の20:00)");
 
+      // 投稿の関数は毎時0分に動くため、0分の少し後になる目安は、0分にそろえる。22:00ちょうどは当日
+      const after = (postedAt: string, now: string) => pickAutoReelTime({ delayHours: 1, postedAt: jst(postedAt), now: jst(now), random: () => 0 }).getTime();
+      assert.equal(after("2026-12-21T20:00:40", "2026-12-21T20:32:00"), jst("2026-12-21T21:00:00").getTime(), "20時の回の投稿は、21時の回");
+      assert.equal(after("2026-12-21T21:00:40", "2026-12-21T21:32:00"), jst("2026-12-21T22:00:00").getTime(), "21時の回の投稿は、当日の22時の回");
+      assert.equal(after("2026-12-21T20:49:00", "2026-12-21T21:30:00"), jst("2026-12-21T21:49:00").getTime(), "0分から離れた投稿は、そのまま1時間後");
+      assert.equal(after("2026-12-21T21:20:00", "2026-12-21T21:30:00"), jst("2026-12-22T08:00:00").getTime(), "22時を過ぎるなら翌朝");
+      assert.equal(after("2026-12-21T22:00:40", "2026-12-21T22:32:00"), jst("2026-12-22T08:00:00").getTime(), "22時の回の投稿は、翌朝");
+
       // 確認用のトークン
       assert.ok(verifyJobToken(REEL_AUTO_TOKEN_ID, reelAutoToken()));
       assert.ok(!verifyJobToken(REEL_AUTO_TOKEN_ID, "bad"));
@@ -266,10 +274,13 @@ async function main() {
       // 動画ができたら、自動で承認され、フィード投稿の3時間後(時間帯の外なら、翌朝)が予定になる
       assert.equal(autoReel.status, "approved");
       assert.ok(autoReel.scheduledAt);
-      const wanted = new Date(freshPost.postedAt!.getTime() + 3 * 60 * 60 * 1000);
+      // 目安が0分の少し後(15分未満)なら、0分にそろえる(投稿する関数が毎時0分に動くため)
+      const raw = freshPost.postedAt!.getTime() + 3 * 60 * 60 * 1000;
+      const past = raw % (60 * 60 * 1000);
+      const wanted = new Date(past < 15 * 60 * 1000 ? raw - past : raw);
       const sched = autoReel.scheduledAt!;
       if (jstHour(wanted) >= 8 && jstHour(wanted) < 22 && wanted.getTime() > nowMs + 10 * 60 * 1000) assert.equal(sched.getTime(), wanted.getTime(), "3時間後");
-      else assert.ok(jstHour(sched) >= 8 && jstHour(sched) < 22, "時間帯の中");
+      else assert.ok(jstHour(sched) >= 8 && jstHour(sched) <= 22, "時間帯の中");
       assert.ok(sched.getTime() >= nowMs + 9 * 60 * 1000, "いまより先");
       assert.equal(await prisma.instagramReel.count({ where: { postId: { in: [oldPost.id, draftOnly.id] } } }), 0);
 
