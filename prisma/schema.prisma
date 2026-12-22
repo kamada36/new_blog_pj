@@ -495,6 +495,8 @@ model InstagramReel {
   videoStartedAt DateTime?
   /// 投稿のあと自動で作ったリール(動画ができたら、自動で承認する)
   auto           Boolean       @default(false)
+  /// 動画に入れたBGMの名前(R2の instagram/bgm/ にある音源のファイル名)。BGMなし(音源が無い・オフ・失敗)なら null
+  bgmName        String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -549,6 +551,8 @@ model InstagramSetting {
   reelDelayHours  Int       @default(3)
   /// リールを、フィードにも表示するか(Instagramの share_to_feed)
   reelShareToFeed Boolean   @default(true)
+  /// リールの動画に、R2の instagram/bgm/ にある音源から、BGMをランダムに付けるか(音源が無ければ、付かない)
+  reelBgm         Boolean   @default(true)
 }
 
 // ─── 運用の自動化(Search Console・GA4の日次スナップショット) ────────────────────────────────

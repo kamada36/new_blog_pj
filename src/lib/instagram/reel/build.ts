@@ -2,6 +2,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { getPublicUrl, putObjectToR2 } from "@/lib/r2";
 import { autoApproveReel } from "./autoApprove";
+import { chooseBgm } from "./bgm";
 import { deleteKeys, loadReelTarget, videoKeyOf } from "./target";
 import { buildTeaserVideo } from "./video";
 
@@ -31,8 +32,9 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
 
     const bodies = await Promise.all(target.reel.sceneKeys.map(downloadScene));
     const parts = Object.fromEntries(target.look.pattern.parts.map((p, i) => [p.name, bodies[i]]));
-    const { video, durationSec } = await buildTeaserVideo(target.look.pattern, parts);
-    const key = videoKeyOf(reelId, target.hash);
+    const bgm = await chooseBgm(reelId);
+    const { video, durationSec, bgmUsed } = await buildTeaserVideo(target.look.pattern, parts, bgm?.data);
+    const key = videoKeyOf(reelId, target.hash, Date.now().toString(36));
     await putObjectToR2(key, video, "video/mp4", "public, max-age=31536000, immutable");
 
     const done = await prisma.instagramReel.updateMany({
@@ -44,6 +46,7 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
         videoUrl: getPublicUrl(key),
         coverUrl: getPublicUrl(target.reel.sceneKeys[0]),
         durationSec,
+        bgmName: bgmUsed && bgm ? bgm.name : null,
         videoError: null,
       },
     });
@@ -56,7 +59,7 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
       });
       if (scheduledAt) console.log(`[instagram-reel] ${reelId}: 自動で承認しました(投稿予定 ${scheduledAt.toISOString()})`);
     }
-    console.log(`[instagram-reel] ${reelId}: 動画を作りました(${Math.round((Date.now() - startedAt) / 100) / 10}秒, ${durationSec}秒の動画, ${Math.round(video.length / 1024)}KB)`);
+    console.log(`[instagram-reel] ${reelId}: 動画を作りました(${Math.round((Date.now() - startedAt) / 100) / 10}秒, ${durationSec}秒の動画, BGM: ${bgmUsed && bgm ? bgm.name : "なし"}, ${Math.round(video.length / 1024)}KB)`);
   } catch (error) {
     console.error(`[instagram-reel] ${reelId}: 動画の作成に失敗しました:`, error);
     const message = error instanceof Error ? error.message : "動画の作成に失敗しました。";

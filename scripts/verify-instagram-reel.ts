@@ -18,6 +18,9 @@ if (!/^postgres(ql)?:\/\/[^/]*@(localhost|127\.0\.0\.1)[:/]/.test(dbUrl)) {
   process.exit(1);
 }
 
+// BGMの音源の置き場は、確認用の別のフォルダにする(本番の音源に触れない・本番の音源が、確認用の動画に入らないように)
+const bgmTestPrefix = `instagram/bgm-test-${Date.now()}`;
+process.env.INSTAGRAM_BGM_PREFIX = bgmTestPrefix;
 process.env.AUTH_SECRET = "test-secret";
 process.env.URL = "https://site.test";
 
@@ -44,6 +47,41 @@ async function main() {
   const { verifyJobToken } = await import("../src/lib/ai/jobs/token");
   const { takenReelTimes } = await import("../src/lib/instagram/store");
   const bundled = Boolean(process.env.REEL_BUNDLE);
+  const { findFfmpeg } = await import("../src/lib/instagram/reel/video");
+  const { spawn } = await import("node:child_process");
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const runFfmpeg = (args: string[]) =>
+    new Promise<string>((resolveRun, rejectRun) => {
+      const child = spawn(findFfmpeg(), args, { stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.on("data", (c: Buffer) => (stderr += c.toString()));
+      child.on("close", (code) => (code === 0 ? resolveRun(stderr) : rejectRun(new Error(stderr.slice(-300)))));
+    });
+  /** 動画の音声の平均音量(dB)。音声が無ければ -Infinity。キャッシュを避けるため、URLに時刻を付けて取る */
+  const download = async (url: string) => {
+    const res = await realFetch(`${url}?t=${Date.now()}-${Math.random()}`);
+    assert.equal(res.status, 200);
+    const file = join(await mkdtemp(join(tmpdir(), "reel-check-")), "v.mp4");
+    await writeFile(file, Buffer.from(await res.arrayBuffer()));
+    return file;
+  };
+  const meanVolume = async (url: string): Promise<number> => {
+    const stderr = await runFfmpeg(["-hide_banner", "-i", await download(url), "-af", "volumedetect", "-vn", "-f", "null", "-"]);
+    const m = /mean_volume:\s*(-?[\d.]+) dB/.exec(stderr);
+    return m ? Number(m[1]) : Number.NEGATIVE_INFINITY;
+  };
+  /** 音声・映像それぞれの長さ(秒) */
+  const videoSpans = async (url: string) => {
+    const file = await download(url);
+    const seconds = async (stream: "a" | "v") => {
+      const stderr = await runFfmpeg(["-hide_banner", "-i", file, "-map", `0:${stream}`, "-c", "copy", "-f", "null", "-"]);
+      const t = [...stderr.matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)].pop();
+      return t ? Number(t[1]) * 3600 + Number(t[2]) * 60 + Number(t[3]) : 0;
+    };
+    return { audio: await seconds("a"), video: await seconds("v") };
+  };
   const reelBackground = (await import(bundled ? "../netlify/functions/instagram-reel-background.mjs" : "../netlify/functions-src/instagram-reel-background")).default as (req: Request) => Promise<void>;
   const { reelToken } = await import("../src/lib/instagram/reel/dispatch");
   const { deleteFileFromR2 } = await import("../src/lib/r2");
@@ -135,6 +173,86 @@ async function main() {
     const bytes = new Uint8Array(await head.arrayBuffer());
     assert.ok(bytes.length > 50_000, `動画のサイズ: ${bytes.length}`);
     assert.equal(Buffer.from(bytes.slice(4, 8)).toString(), "ftyp", "MP4の先頭");
+    assert.equal(built.bgmName, null, "音源が無ければ、BGMなし(無音)");
+    assert.ok((await meanVolume(built.videoUrl!)) < -80, "音源が無いときは、無音");
+
+    // ── BGM(音源は、確認用のフォルダに置く) ──
+    {
+      const { bgmNameOf, isBgmKey, pickBgm, pickStartSec, listBgmTracks } = await import("../src/lib/instagram/reel/bgm");
+      const { putObjectToR2 } = await import("../src/lib/r2");
+      assert.equal(bgmNameOf(`${bgmTestPrefix}/ふわふわ.mp3`), "ふわふわ");
+      assert.ok(isBgmKey(`${bgmTestPrefix}/a.MP3`) && isBgmKey(`${bgmTestPrefix}/b.wav`));
+      assert.ok(!isBgmKey(`${bgmTestPrefix}/memo.txt`) && !isBgmKey("other/a.mp3") && !isBgmKey(`${bgmTestPrefix}/`), "音源でないもの・別のフォルダは対象外");
+      assert.equal(pickBgm([], null), null);
+      assert.equal(pickBgm([{ name: "a" }], "a")?.name, "a", "1曲だけなら、直前と同じでも使う");
+      assert.equal(pickBgm([{ name: "a" }, { name: "b" }], "a", () => 0)?.name, "b", "直前の曲は避ける");
+      assert.equal(pickBgm([{ name: "a" }, { name: "b" }], "b", () => 0.99)?.name, "a");
+      assert.equal(pickStartSec(5), 0, "短い曲は、頭から");
+      assert.equal(pickStartSec(60, () => 0), 0);
+      assert.ok(pickStartSec(60, () => 0.999999) <= 60 - REEL_SECONDS - 0.5 + 0.05, "最後に、動画の長さぶんが残る");
+
+      // 確認用の音源を作って、R2に置く(wav と、mp3(ffmpegが対応していれば))
+      const dir = await mkdtemp(join(tmpdir(), "bgm-test-"));
+      const make = async (name: string, hz: number, codecArgs: string[] = []) => {
+        const out = join(dir, name);
+        await runFfmpeg(["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", `sine=frequency=${hz}:duration=20`, "-ac", "2", ...codecArgs, out]);
+        const key = `${bgmTestPrefix}/${name}`;
+        await putObjectToR2(key, await readFile(out), name.endsWith(".mp3") ? "audio/mpeg" : "audio/wav");
+        keys.push(key);
+      };
+      await make("test-a.wav", 440);
+      await make("test-b.mp3", 660, ["-codec:a", "libmp3lame"]).catch(() => console.log("(この ffmpeg は mp3 の書き出しに対応していないため、mp3 の音源の確認は飛ばします)"));
+      const memoKey = `${bgmTestPrefix}/memo.txt`;
+      await putObjectToR2(memoKey, Buffer.from("メモ"), "text/plain");
+      keys.push(memoKey);
+      const tracks = await listBgmTracks();
+      assert.ok(tracks.length >= 1 && tracks.every((t) => /^test-[ab]$/.test(t.name)), `音源の一覧(メモは含まない): ${tracks.map((t) => t.name)}`);
+
+      const rebuild = async () => {
+        await prisma.instagramReel.update({ where: { id: created.id }, data: { videoStatus: "building", videoStartedAt: new Date() } });
+        if (bundled) {
+          await reelBackground(new Request("https://site.test/.netlify/functions/instagram-reel-background", { method: "POST", headers: { "x-reel-token": reelToken("build", created.id) }, body: JSON.stringify({ reelId: created.id, task: "build" }) }));
+        } else await executeVideoBuild(created.id);
+        const row = await prisma.instagramReel.findUniqueOrThrow({ where: { id: created.id } });
+        assert.equal(row.videoStatus, "ready", `動画の状態: ${row.videoStatus} ${row.videoError ?? ""}`);
+        return row;
+      };
+
+      // 音源があれば、BGMが入る(曲の名前が記録され、音が出る。作り直すたびに、動画のキーも変わる)
+      const withBgm = await rebuild();
+      assert.ok(withBgm.bgmName && /^test-[ab]$/.test(withBgm.bgmName), `BGMの名前: ${withBgm.bgmName}`);
+      assert.notEqual(withBgm.videoKey, built.videoKey, "作り直すと、別のキー(CDNの古い動画が残らない)");
+      keys.push(withBgm.videoKey!);
+      const volume = await meanVolume(withBgm.videoUrl!);
+      assert.ok(volume > -40 && volume < -3, `BGMの音量: ${volume}dB`);
+      assert.equal((await realFetch(`${built.videoUrl}?t=${Date.now()}`)).status, 404, "古い動画は、消えている");
+      const spans = await videoSpans(withBgm.videoUrl!);
+      assert.ok(Math.abs(spans.audio - REEL_SECONDS) < 0.3 && Math.abs(spans.video - REEL_SECONDS) < 0.3, `音声・映像の長さ: ${JSON.stringify(spans)}`);
+      console.log(`BGMあり: ${withBgm.bgmName}(平均音量 ${volume}dB)`);
+
+      // 設定でオフにすれば、無音
+      await prisma.instagramSetting.upsert({ where: { id: "default" }, update: { reelBgm: false }, create: { id: "default", reelBgm: false } });
+      const off = await rebuild();
+      assert.equal(off.bgmName, null);
+      assert.ok((await meanVolume(off.videoUrl!)) < -80, "オフなら無音");
+      keys.push(off.videoKey!);
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelBgm: true } });
+
+      // 壊れた音源だけのときも、動画は無音で完成する(作成は止まらない)
+      for (const key of keys.filter((k) => k.startsWith(`${bgmTestPrefix}/test-`))) await deleteFileFromR2(key);
+      const brokenKey = `${bgmTestPrefix}/broken.mp3`;
+      await putObjectToR2(brokenKey, Buffer.from("これは音声ではありません".repeat(200)), "audio/mpeg");
+      keys.push(brokenKey);
+      const broken = await rebuild();
+      assert.equal(broken.bgmName, null, "壊れた音源は、無音で作り直す");
+      assert.ok((await meanVolume(broken.videoUrl!)) < -80);
+      keys.push(broken.videoKey!);
+      await deleteFileFromR2(brokenKey);
+      await rm(dir, { recursive: true, force: true });
+
+      // 後のテストのために、元の状態(最初に作った動画)へ戻す
+      await prisma.instagramReel.update({ where: { id: created.id }, data: { videoUrl: built.videoUrl, videoKey: built.videoKey, videoHash: built.videoHash } });
+    }
 
     // 「作成中」のまま止まったものは、失敗として記録される
     await prisma.instagramReel.update({ where: { id: created.id }, data: { videoStatus: "building", videoStartedAt: new Date(Date.now() - 60 * 60 * 1000) } });

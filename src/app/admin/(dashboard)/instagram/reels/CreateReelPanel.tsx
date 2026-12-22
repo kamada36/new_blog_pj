@@ -42,7 +42,7 @@ export function CreateReelPanel({ candidates, total }: { candidates: ReelCandida
     <section className="rounded-2xl border border-border bg-surface p-4">
       <h2 className="text-sm font-bold">リールを作る</h2>
       <p className="mt-1 text-xs text-foreground-muted">
-        フィードに投稿し終えた投稿の表紙に、「更新したよ!」などの文字やステッカーが動く、約6秒の縦型の動画(リール)を作ります。見せ方は、手書きマーカー風・ステッカー風・スクラップブック風の3パターン×文言3種から、自動で選ばれます(音声なし。BGMは、今後の追加を予定しています)。
+        フィードに投稿し終えた投稿の表紙に、「更新したよ!」などの文字やステッカーが動く、約6秒の縦型の動画(リール)を作ります。見せ方は、手書きマーカー風・ステッカー風・スクラップブック風の3パターン×文言3種から、自動で選ばれます(音源をR2に置いていれば、BGMがランダムに入ります。無ければ無音です)。
         動画ができたら、内容を確認して承認すると、設定した曜日・時間帯に、サイトが自動でInstagramへ投稿します。
       </p>
       {candidates.length === 0 ? (

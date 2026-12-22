@@ -203,6 +203,7 @@ const autoSettingsSchema = z.object({
   auto: z.boolean(),
   delayHours: z.number().int().min(REEL_DELAY_HOURS_MIN).max(REEL_DELAY_HOURS_MAX),
   shareToFeed: z.boolean(),
+  bgm: z.boolean(),
 });
 
 export async function saveReelAutoSettingsAction(input: z.input<typeof autoSettingsSchema>): Promise<ActionResult> {

@@ -11,7 +11,9 @@ import { VIDEO_BUILD_STALE_MS } from "@/lib/instagram/reel/format";
 import { formatJst, toJstInputValue } from "@/lib/instagram/schedule";
 import { parseScript } from "@/lib/instagram/script";
 import { getInstagramSettings } from "@/lib/instagram/settings";
+import { listBgmTracks } from "@/lib/instagram/reel/bgm";
 import { ReelAutoPanel } from "./ReelAutoPanel";
+import { ReelBgmPanel } from "./ReelBgmPanel";
 import { CreateReelPanel } from "./CreateReelPanel";
 import { ReelCards, type ReelRow } from "./ReelCards";
 
@@ -63,6 +65,7 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
         coverUrl: true,
         durationSec: true,
         auto: true,
+        bgmName: true,
         scheduledAt: true,
         postedAt: true,
         permalink: true,
@@ -95,6 +98,7 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       durationSec: row.durationSec,
       lookLabel: lookFor(row.id).pattern.label,
       auto: row.auto,
+      bgmName: row.bgmName,
       /** 台本・設定が変わったのに、動画が作り直されていない */
       stale: !script || row.videoHash !== expectedReelHash(row.id, script, options),
       caption: row.caption,
@@ -106,6 +110,12 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       attempts: row.attempts,
     };
   });
+
+  // 音源の一覧(R2の読み込みに失敗しても、ページは開く)
+  const bgm = await listBgmTracks().then(
+    (tracks) => ({ tracks, error: undefined }),
+    (error: unknown) => ({ tracks: null, error: error instanceof Error ? error.message : "原因不明" })
+  );
 
   const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
   const href = (next: { filter?: FilterKey; page?: number }) => {
@@ -131,6 +141,7 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
 
       <div className="mt-6">
         <ReelAutoPanel initial={settings.reel} min={REEL_DELAY_HOURS_MIN} max={REEL_DELAY_HOURS_MAX} />
+        <ReelBgmPanel tracks={bgm.tracks} enabled={settings.reel.bgm} error={bgm.error} />
       </div>
 
       <div className="mt-6">

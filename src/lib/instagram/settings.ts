@@ -77,6 +77,8 @@ export interface ReelAutoSettings {
   delayHours: number;
   /** リールを、フィードにも表示するか */
   shareToFeed: boolean;
+  /** 動画に、BGM(R2の instagram/bgm/ の音源から、ランダム)を付けるか */
+  bgm: boolean;
 }
 
 /** 画面用の設定(トークンは含めない)。保存された値が壊れていれば、初期値に戻して返す。 */
@@ -89,12 +91,12 @@ export async function getInstagramSettings(): Promise<InstagramSettingsView> {
     username: row.igUsername,
     tokenExpiresAt: row.tokenExpiresAt,
     content: contentOf(row),
-    reel: { auto: row.reelAuto, delayHours: normalizeDelayHours(row.reelDelayHours), shareToFeed: row.reelShareToFeed },
+    reel: { auto: row.reelAuto, delayHours: normalizeDelayHours(row.reelDelayHours), shareToFeed: row.reelShareToFeed, bgm: row.reelBgm },
   };
 }
 
 export async function saveReelAutoSettings(input: ReelAutoSettings): Promise<void> {
-  const data = { reelAuto: input.auto, reelDelayHours: normalizeDelayHours(input.delayHours), reelShareToFeed: input.shareToFeed };
+  const data = { reelAuto: input.auto, reelDelayHours: normalizeDelayHours(input.delayHours), reelShareToFeed: input.shareToFeed, reelBgm: input.bgm };
   await prisma.instagramSetting.upsert({ where: { id: "default" }, update: data, create: { id: "default", ...data } });
 }
 
