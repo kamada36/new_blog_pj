@@ -23,6 +23,7 @@ import {
 import { placementsPerUnit } from "./affiliatePlacement";
 import { getMaxOutputTokensForModel, isVerbosityRiskModel } from "./models";
 import { computeOutlinePlan } from "./outlinePlan";
+import { CLICHE_MOTIFS, type EyecatchCharacter, type EyecatchDirection } from "./eyecatchStyles";
 import { markdownToPlainText } from "./markdown";
 import { jstParts } from "../jst";
 
@@ -365,7 +366,15 @@ export function buildSeoMetaPrompt(articleMarkdown: string): { system: string; p
 
 // ─── アイキャッチ画像のプロンプト ───────────────────────────────────────────
 
-export function buildEyecatchPromptRequest(source: string, outlineJson?: string): { system: string; prompt: string } {
+export interface EyecatchPromptOptions {
+  /** 記事ごとに振り分けた「構図の候補・画材・差し色」(eyecatchStyles.pickDirection) */
+  direction: EyecatchDirection;
+  /** キャラクターを登場させる場合の、使えるキャラクター(参照画像がある分だけ) */
+  characters?: EyecatchCharacter[];
+}
+
+/** 記事テーマ(構成案があれば、タイトル・説明・見出し)を、アイキャッチ用の短い要約にする。 */
+function summarizeForEyecatch(source: string, outlineJson?: string): string {
   let outlineSummary = "";
   if (outlineJson) {
     try {
@@ -381,20 +390,58 @@ export function buildEyecatchPromptRequest(source: string, outlineJson?: string)
       // 構成案JSONが壊れている場合はソースのみで組み立てる
     }
   }
-
-  // 画像生成モデルは英語プロンプトの方が意図通りの構図・画質になりやすいため、英語で出力させる。
-  const system = `あなたはブログ記事のアイキャッチ画像を発注するアートディレクターです。与えられた記事テーマから、画像生成AIに渡すための英語の指示文を1つだけ考えてください。
-【条件】
-- ブログ「レジリエンサーCafe」は、温かみのあるカフェのような雰囲気(ベージュ・ブラウン・オレンジ系の暖色)のサイトです。画像もその雰囲気になじむ、親しみやすいイラスト調・やわらかい配色を基本にすること
-- 記事の内容に合っていて目を引く効果があると判断した場合は、その内容にふさわしい人物やキャラクター(サイト固有のものではなく、テーマに即した一般的なイラスト調の人物・キャラクター)を登場させてよい。人物がなくても内容が伝わる構図であれば、背景やオブジェクト中心でもよい
-- 登場させる場合は、画風・構図・雰囲気を記事テーマに合わせて具体的に指示すること
-- 記事の内容・トーンに合った、クリックしたくなる目を引く背景・構図にすること
-- 文字・ロゴ・実在の人物の顔・実在ブランド名は画像に含めないこと
-- 横長のブログのアイキャッチ画像として自然な構図(16:9)を意識すること
-- 出力は英語の指示文のみとし、前置き・説明・引用符・Markdownは一切含めないこと`;
-
-  return { system, prompt: `【記事テーマ】\n${outlineSummary || source}` };
+  return outlineSummary || source;
 }
 
+/**
+ * アイキャッチ用の「シーン指示(英語)」をLLMに作らせるための依頼文。
+ * 画風・画材・配色・禁止事項は、コード側(eyecatchStyles)で記事ごとに決めて後から付け足す。
+ * LLMには、(1)この記事だけの具体的な題材と、(2)候補の中から記事に合う構図、だけを JSON で返させる。
+ */
+export function buildEyecatchPromptRequest(
+  source: string,
+  outlineJson: string | undefined,
+  options: EyecatchPromptOptions
+): { system: string; prompt: string } {
+  const { direction, characters } = options;
+  const useCharacters = Boolean(characters && characters.length > 0);
+
+  const compositionList = direction.compositionCandidates.map((c) => `- ${c.id}: ${c.hint}(${c.prompt})`).join("\n");
+  const clicheList = CLICHE_MOTIFS.map((c) => `- ${c}`).join("\n");
+  const characterList = (characters ?? []).map((c) => `- ${c.id}: ${c.label}`).join("\n");
+
+  const peopleRule = useCharacters
+    ? `- この画像にはブログのキャラクターを登場させる。次のキャラクターから1人または2人を選び、sceneの中でその人物が何をしているかを具体的に書くこと(キャラクターの外見は参照画像から再現するので、sceneには髪型や服装を書かない)。人物は記事の内容に合った自然な行動・表情にする
+${characterList}`
+    : "- 人物を出す場合は、顔が見えない後ろ姿・小さなシルエット・手元の切り取りなどにする(顔のアップは描かない)。人物なしで、物や風景だけで伝わるならそれが望ましい";
+  const characterField = useCharacters ? ', "characters": ["選んだキャラクターのid"]' : "";
+
+  // 画像生成モデルは英語プロンプトの方が意図通りの構図・画質になりやすいため、sceneは英語で出力させる。
+  const system = `あなたはブログ記事のアイキャッチ画像を発注するアートディレクターです。ブログ「レジリエンサーCafe」(製造業から未経験でIT業界へ転職した筆者が、同じ境遇の読者に向けて発信する、温かいカフェのような雰囲気のサイト)の記事テーマから、画像生成AIに渡す「シーンの指示」を考えてください。
+画風・画材・配色の細かい指定は、別の工程で付け足します。あなたが決めるのは「何を描くか」と「どの構図にするか」だけです。
+
+【考え方】
+1. まず、この記事だけが持つ固有の核を1つ見つけてください(具体的な名詞・状況・数字・感情。例:「30代」「工場の安全靴」「面接前夜」「Excelの関数」)。同じジャンルの別記事と並べても、この記事だと一目で分かる題材にします。
+2. その核を、具体的な「物」や「場面」で表してください。抽象的な比喩(成長・未来・可能性)をそのまま描くのではなく、読者が日常で見る具体物に置き換えます。
+3. 次の構図の候補から、この記事の題材に最も合う1つを選んでください(必ず候補のidから選ぶ)。
+${compositionList}
+
+【避けるモチーフ(どの記事でも同じ絵になってしまうため)】
+${clicheList}
+
+【条件】
+- 要素は3〜5個までに絞り、余白を残す。詰め込まない
+- 文字・ロゴ・実在の人物の顔・実在ブランド名は画像に含めない。看板・書類・画面・本の表紙などに「読める文字」を描く指示も書かない(必要なら「判読できない走り書き」と書く)
+- 舞台(場所・背景)も記事固有の文脈から選ぶ。「木のテーブルの上」を既定の舞台にしない(机の上が本当に自然な題材のときだけ使う)
+${peopleRule}
+
+【出力形式(厳守)】
+前置き・説明・Markdownのコードフェンスは一切含めず、次のJSONのみを出力してください。
+{"hook": "この記事固有の核(日本語・20文字以内)", "composition": "選んだ構図のid", "scene": "描くものの具体的な指示(英語・1〜3文。構図そのものの説明は不要で、何がどこで何をしているかを書く)"${characterField}}`;
+
+  return { system, prompt: `【記事テーマ】\n${summarizeForEyecatch(source, outlineJson)}` };
+}
+
+/** 画像の末尾に必ず付ける、縦横比と文字なしの指定。 */
 export const EYECATCH_PROMPT_SUFFIX =
   "Landscape 16:9 composition suitable for a blog article's eyecatch thumbnail. Do not include any on-image text, logos, real people's faces, or real brand names.";
