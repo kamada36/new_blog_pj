@@ -209,13 +209,62 @@ export interface EyecatchDirection {
   accentColor: string;
 }
 
-/** 記事ごとの「構図の候補×画材×差し色」を振り分ける。 */
-export function pickDirection(random: () => number = Math.random, candidateCount = 2): EyecatchDirection {
+/** 直近の画像で使った構図・画材・差し色(新しい順)。同じものが続かないよう、振り分けから外すために使う。 */
+export interface RecentStyles {
+  compositions: string[];
+  mediums: string[];
+  accents: string[];
+}
+
+/** 直近のうち、何件ぶんを避けるか(候補が足りなくなる場合は、避けずに全体から選ぶ) */
+const AVOID_RECENT = { compositions: 6, mediums: 4, accents: 3 };
+
+/** 候補から、直近に使ったものを除く。除くと必要数に足りなくなるときは、除かずに全体を返す。 */
+function excludeRecent<T>(items: readonly T[], idOf: (item: T) => string, recent: readonly string[], keep: number, need: number): T[] {
+  const avoid = new Set(recent.slice(0, keep));
+  const rest = items.filter((item) => !avoid.has(idOf(item)));
+  return rest.length >= need ? rest : [...items];
+}
+
+/** 記事ごとの「構図の候補×画材×差し色」を振り分ける。recent を渡すと、直近に使ったものは避ける。 */
+export function pickDirection(
+  random: () => number = Math.random,
+  candidateCount = 2,
+  recent?: RecentStyles
+): EyecatchDirection {
+  const compositions = excludeRecent(COMPOSITIONS, (c) => c.id, recent?.compositions ?? [], AVOID_RECENT.compositions, candidateCount);
+  const mediums = excludeRecent(MEDIUMS, (m) => m.id, recent?.mediums ?? [], AVOID_RECENT.mediums, 1);
+  const accents = excludeRecent(ACCENT_COLORS, (a) => a, recent?.accents ?? [], AVOID_RECENT.accents, 1);
   return {
-    compositionCandidates: pickMany(COMPOSITIONS, candidateCount, random),
-    medium: pickOne(MEDIUMS, random),
-    accentColor: pickOne(ACCENT_COLORS, random),
+    compositionCandidates: pickMany(compositions, candidateCount, random),
+    medium: pickOne(mediums, random),
+    accentColor: pickOne(accents, random),
   };
+}
+
+/** 画像に使った構図・画材・差し色・キャラクター(メディアに記録して、重複回避と効果の分析に使う) */
+export interface StyleTags {
+  composition: string | null;
+  medium: string | null;
+  accent: string | null;
+  /** 登場させたキャラクターのid("resilient+aiko" のように+でつなぐ)。登場なしはnull */
+  characters: string | null;
+}
+
+/**
+ * 完成したプロンプトの文面から、使った構図・画材・差し色・キャラクターを読み取る。
+ * 再生成(プロンプトの文字だけが渡される)でも、記録できるようにするため。管理画面で文面を書き換えて一致しなくなった項目は、nullになる。
+ */
+export function detectStyleTags(prompt: string, characters: readonly { id: string; prompt: string }[] = []): StyleTags {
+  const composition = COMPOSITIONS.find((c) => prompt.includes(c.prompt))?.id ?? null;
+  const medium = MEDIUMS.find((m) => prompt.includes(m.prompt))?.id ?? null;
+  const accent = ACCENT_COLORS.find((a) => prompt.includes(`with ${a} as the single accent color`)) ?? null;
+  const used = characters
+    .map((c) => ({ id: c.id, index: prompt.indexOf(c.prompt) }))
+    .filter((x) => x.index >= 0)
+    .sort((a, b) => a.index - b.index)
+    .map((x) => x.id);
+  return { composition, medium, accent, characters: used.length ? used.join("+") : null };
 }
 
 export function findComposition(id: string | undefined, candidates: readonly CompositionOption[]): CompositionOption {

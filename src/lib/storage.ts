@@ -1,4 +1,5 @@
 import "server-only";
+import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
 import { uploadFileToR2 } from "@/lib/r2";
 
@@ -11,11 +12,13 @@ import { uploadFileToR2 } from "@/lib/r2";
 export async function saveUploadedFile(
   file: File,
   subdir: string,
-  usageType?: "article" | "setting"
+  usageType?: "article" | "setting",
+  /** AI生成のアイキャッチなどで、メディアに添えて記録する追加の項目 */
+  extra?: Pick<Prisma.MediaCreateInput, "eyecatchComposition" | "eyecatchMedium" | "eyecatchAccent" | "eyecatchCharacters">
 ): Promise<string> {
   const { key, url, size, mimeType } = await uploadFileToR2(file, subdir);
   await prisma.media.create({
-    data: { key, url, filename: file.name, mimeType, size, ...(usageType ? { usageType } : {}) },
+    data: { key, url, filename: file.name, mimeType, size, ...(usageType ? { usageType } : {}), ...extra },
   });
   return url;
 }

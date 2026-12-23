@@ -2,14 +2,17 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { saveUploadedFile } from "@/lib/storage";
 import { EYECATCH_PROMPT_SUFFIX, buildEyecatchPromptRequest } from "./articlePrompts";
+import { applyPaperGrain } from "./eyecatchPost";
 import {
   EYECATCH_AVOID_PROMPT,
   EYECATCH_CHARACTER_MARKER,
   EYECATCH_NO_FACES_PROMPT,
+  detectStyleTags,
   findComposition,
   pickDirection,
   type EyecatchCharacter,
   type EyecatchDirection,
+  type RecentStyles,
 } from "./eyecatchStyles";
 import { extractJsonFromText } from "./json";
 import { generateShortText, requireGeminiKey } from "./provider";
@@ -66,6 +69,27 @@ export async function loadEyecatchCharacters(): Promise<EyecatchCharacter[]> {
     });
   }
   return characters;
+}
+
+/** 直近のAI生成アイキャッチで使った構図・画材・差し色(新しい順)。取得に失敗したら空(=避けずに選ぶ)。 */
+export async function loadRecentStyles(limit = 12): Promise<RecentStyles> {
+  try {
+    const rows = await prisma.media.findMany({
+      where: { eyecatchComposition: { not: null } },
+      orderBy: { createdAt: "desc" },
+      take: limit,
+      select: { eyecatchComposition: true, eyecatchMedium: true, eyecatchAccent: true },
+    });
+    const compact = (values: (string | null)[]) => values.filter((v): v is string => Boolean(v));
+    return {
+      compositions: compact(rows.map((r) => r.eyecatchComposition)),
+      mediums: compact(rows.map((r) => r.eyecatchMedium)),
+      accents: compact(rows.map((r) => r.eyecatchAccent)),
+    };
+  } catch (error) {
+    console.error("[eyecatch] 直近の構図の履歴を読み込めませんでした(避けずに選びます):", error);
+    return { compositions: [], mediums: [], accents: [] };
+  }
 }
 
 const referenceCache = new Map<string, ReferenceImage>();
@@ -170,6 +194,8 @@ export interface EyecatchPlan {
 export interface EyecatchPlanOptions {
   /** 乱数(テスト・検証用)。省略時は Math.random */
   random?: () => number;
+  /** 直近に使った構図・画材(省略時はDBのメディアから読む。検証で固定したいときに渡す) */
+  recent?: RecentStyles;
   /** キャラクターを出すかどうかを強制する(省略時は EYECATCH_CHARACTER_RATE の確率で決める) */
   withCharacters?: boolean;
 }
@@ -245,7 +271,7 @@ export async function planEyecatch(
 ): Promise<EyecatchPlan | null> {
   const random = options.random ?? Math.random;
   try {
-    const direction = pickDirection(random);
+    const direction = pickDirection(random, 2, options.recent ?? (await loadRecentStyles()));
 
     // キャラクターを出すかどうか。参照画像(サイト設定のヒーロー画像)がなければ出さない
     let characters: EyecatchCharacter[] = [];
@@ -302,8 +328,19 @@ export async function generateEyecatchPrompt(
 
 /** プロンプトから画像を生成し、R2(メディアライブラリ)へ保存して公開URLを返す。 */
 export async function generateAndStoreEyecatch(prompt: string): Promise<string> {
-  const image = await generateEyecatchBytes(prompt);
+  const generated = await generateEyecatchBytes(prompt);
+  // 紙のような粒子と色合わせをかける(JPEG以外・失敗時は元の画像のまま)
+  const image = applyPaperGrain(generated.bytes, generated.mimeType);
   const ext = image.mimeType.split("/")[1]?.replace("jpeg", "jpg") || "png";
   const file = new File([image.bytes], `eyecatch-${Date.now()}.${ext}`, { type: image.mimeType });
-  return saveUploadedFile(file, "articles", "article");
+
+  // 使った構図・画材などを、プロンプトの文面から読み取ってメディアに記録する(再生成でも同じ方法で記録できる)
+  const characters = prompt.includes(EYECATCH_CHARACTER_MARKER) ? await loadEyecatchCharacters().catch(() => []) : [];
+  const tags = detectStyleTags(prompt, characters);
+  return saveUploadedFile(file, "articles", "article", {
+    eyecatchComposition: tags.composition,
+    eyecatchMedium: tags.medium,
+    eyecatchAccent: tags.accent,
+    eyecatchCharacters: tags.characters,
+  });
 }
