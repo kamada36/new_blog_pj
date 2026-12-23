@@ -11,6 +11,7 @@ import { TagAutocompleteInput } from "@/components/admin/TagAutocompleteInput";
 import { ArticleBody } from "@/components/article/ArticleBody";
 import { MediaPickerModal } from "@/components/admin/MediaPickerModal";
 import { ImagePickerField } from "@/components/admin/ImagePickerField";
+import { EyecatchRegenerator } from "./EyecatchRegenerator";
 import type { ShortcodePreset } from "@/lib/shortcodes";
 import type { MediaItem } from "@/app/admin/(dashboard)/media/actions";
 
@@ -250,6 +251,12 @@ export function ArticleEditorForm({
             />
           </div>
         </div>
+
+        {values.id && (
+          <div className="sm:col-span-2">
+            <EyecatchRegenerator articleId={values.id} currentUrl={coverPreview} onAdopted={(url) => setCoverPreview(url)} />
+          </div>
+        )}
       </div>
 
       {tags.length > 0 && <TagAutocompleteInput tags={tags} defaultSelectedIds={values.tagIds} />}
