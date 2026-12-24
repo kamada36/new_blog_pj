@@ -7,23 +7,29 @@ import { parseScript } from "../script";
 import { getInstagramSettings } from "../settings";
 import { takenReelTimes, type ApproveResult } from "../store";
 import { buildReelCaption } from "./format";
+import { REEL_KIND_LABELS, type ReelKind } from "./kinds";
 import { deleteKeys, loadReelTarget, sceneKey, stringList } from "./target";
 
-// リールの作成(元の投稿から)・部品の画像づくり・承認・投稿予定の保存まわり。動画の組み立ては build.ts、投稿そのものは publish.ts。
+// ストーリー・リールの作成(元の投稿から)・部品の画像づくり・承認・投稿予定の保存まわり。動画の組み立ては build.ts、投稿そのものは publish.ts。
+// ストーリー(kind="story")もリール(kind="reel")も、同じ流れで作る(部品の一覧と、動画の組み立て方だけが違う)。
 // 長い処理は、Netlifyの関数の時間制限(約60秒)を超えないよう、段階に分ける(カルーセルの画像づくりと同じ考え方):
 //   ① 部品の画像を数枚ずつ(renderReelPages) → ② 記録して、動画の組み立てを始める(startVideoBuild) → ③ 動画の組み立て(バックグラウンド関数が build.ts を実行)
 
-/** 元の投稿から、リールを作る(1つの投稿に1本まで)。動画は、このあと別の呼び出しで作る。 */
-export async function createReel(postId: string, options: { auto?: boolean } = {}): Promise<{ id: string; sceneCount: number }> {
+/**
+ * 元の投稿から、ストーリー・リールを作る(1つの投稿に、種別ごとに1本まで)。動画は、このあと別の呼び出しで作る。
+ * リールのキャプションは、元の投稿のキャプション(承認前に編集したもの)から始める。ストーリーには、キャプションを付けられない(下の文は、画面の確認用)。
+ */
+export async function createReel(postId: string, options: { kind: ReelKind; auto?: boolean }): Promise<{ id: string; sceneCount: number }> {
+  const label = REEL_KIND_LABELS[options.kind];
   const post = await prisma.instagramPost.findUnique({
     where: { id: postId },
-    select: { id: true, status: true, script: true, article: { select: { title: true } }, reel: { select: { id: true } } },
+    select: { id: true, status: true, script: true, caption: true, article: { select: { title: true } }, reels: { where: { kind: options.kind }, select: { id: true } } },
   });
   if (!post) throw new Error("元の投稿が見つかりませんでした。");
-  if (post.status !== "posted") throw new Error("リールは、フィードに投稿し終えた投稿から作ります。");
-  if (post.reel) throw new Error("この投稿は、すでにリールを作成済みです。");
-  const caption = buildReelCaption(post.article.title, parseScript(post.script)?.hashtags ?? []);
-  const created = await prisma.instagramReel.create({ data: { postId, caption, auto: options.auto === true }, select: { id: true } });
+  if (post.status !== "posted") throw new Error(`${label}は、フィードに投稿し終えた投稿から作ります。`);
+  if (post.reels.length > 0) throw new Error(`この投稿は、すでに${label}を作成済みです。`);
+  const caption = options.kind === "reel" ? post.caption : buildReelCaption(post.article.title, parseScript(post.script)?.hashtags ?? []);
+  const created = await prisma.instagramReel.create({ data: { postId, kind: options.kind, caption, auto: options.auto === true }, select: { id: true } });
   const target = await loadReelTarget(created.id).catch(async (error) => {
     await prisma.instagramReel.delete({ where: { id: created.id } }).catch(() => undefined);
     throw error;
@@ -44,18 +50,33 @@ export async function renderReelPages(reelId: string, from: number, count: numbe
   const target = await loadReelTarget(reelId);
   assertEditable(target.reel.status);
   if (!Number.isInteger(from) || !Number.isInteger(count) || from < 0 || count < 1 || from >= target.sceneCount) throw new Error("描く部品の指定が正しくありません。");
-  // 画像処理のライブラリは大きいので、実際に描くときだけ読み込む
-  const [{ renderSlides }, { renderPart }] = await Promise.all([import("../render"), import("./assets")]);
   const last = Math.min(from + count, target.sceneCount);
+  const put = (index: number, body: Buffer, contentType: string) => putObjectToR2(sceneKey(reelId, target.hash, target.plan.parts[index]), body, contentType, "public, max-age=31536000, immutable");
+
+  // リール: 台本を、1枚のページにまとめた部品(画像処理のライブラリは大きいので、実際に描くときだけ読み込む)
+  if (target.plan.layout) {
+    const { renderSummaryPart } = await import("./summaryAssets");
+    await Promise.all(
+      Array.from({ length: last - from }, async (_, n) => {
+        const index = from + n;
+        const { body, contentType } = await renderSummaryPart(target.script, target.options, target.plan.parts[index].name);
+        await put(index, body, contentType);
+      })
+    );
+    return;
+  }
+
+  // ストーリー: 表紙+文字・ステッカーなど
+  const look = target.plan.look!;
+  const [{ renderSlides }, { renderPart }] = await Promise.all([import("../render"), import("./assets")]);
   // 表紙のスライド画像は、使う部品が複数あっても、この呼び出しの中で1回だけ描く
   let slidePromise: Promise<Buffer> | undefined;
   const slide = () => (slidePromise ??= renderSlides(target.script, { ...target.options, onlyCover: true }, { from: 0, count: 1 }).then((slides) => slides[0]));
   await Promise.all(
     Array.from({ length: last - from }, async (_, n) => {
       const index = from + n;
-      const part = target.look.pattern.parts[index];
-      const { body, contentType } = await renderPart(target.look, part.name, slide);
-      await putObjectToR2(sceneKey(reelId, target.hash, index), body, contentType, "public, max-age=31536000, immutable");
+      const { body, contentType } = await renderPart(look, look.pattern.parts[index].name, slide);
+      await put(index, body, contentType);
     })
   );
 }
@@ -68,7 +89,7 @@ export async function startVideoBuild(reelId: string): Promise<void> {
   const target = await loadReelTarget(reelId);
   assertEditable(target.reel.status);
   if (target.reel.videoStatus === "building") return;
-  const keys = Array.from({ length: target.sceneCount }, (_, i) => sceneKey(reelId, target.hash, i));
+  const keys = target.plan.parts.map((part) => sceneKey(reelId, target.hash, part));
   const found = await Promise.all(keys.map((k) => objectExistsInR2(k).catch(() => false)));
   const missing = found.flatMap((ok, i) => (ok ? [] : [i + 1]));
   if (missing.length > 0) throw new Error(`部品の画像の一部(${missing.join("・")}個目)が作られていません。「動画を作る」を、もう一度押してください。`);
@@ -110,10 +131,10 @@ export async function approveReels(ids: string[]): Promise<ApproveResult> {
   const reels = await prisma.instagramReel.findMany({
     where: { id: { in: ids } },
     orderBy: { createdAt: "asc" },
-    select: { id: true, status: true, caption: true, videoStatus: true, videoHash: true, videoUrl: true },
+    select: { id: true, kind: true, status: true, caption: true, videoStatus: true, videoHash: true, videoUrl: true },
   });
   const rejected: ApproveResult["rejected"] = [];
-  const ok: string[] = [];
+  const ok: { id: string; kind: string }[] = [];
   for (const reel of reels) {
     if (reel.status !== "draft" && reel.status !== "skipped") {
       rejected.push({ id: reel.id, reason: "承認待ち・スキップのリールだけ、承認できます。" });
@@ -125,15 +146,20 @@ export async function approveReels(ids: string[]): Promise<ApproveResult> {
     }
     const target = await loadReelTarget(reel.id).catch(() => null);
     if (!target || reel.videoHash !== target.hash) rejected.push({ id: reel.id, reason: "動画が最新ではありません(元の台本や設定が変わりました)。「動画を作り直す」を実行してください。" });
-    else if (countChars(reel.caption) > CAPTION_MAX_CHARS) rejected.push({ id: reel.id, reason: `キャプションが${CAPTION_MAX_CHARS}文字を超えています。` });
-    else ok.push(reel.id);
+    else if (reel.kind === "reel" && countChars(reel.caption) > CAPTION_MAX_CHARS) rejected.push({ id: reel.id, reason: `キャプションが${CAPTION_MAX_CHARS}文字を超えています。` });
+    else ok.push({ id: reel.id, kind: reel.kind });
   }
   if (ok.length === 0) return { approved: 0, rejected };
 
-  const taken = await takenReelTimes(ok);
-  const slots = pickNextSlots({ weekdays: settings.weekdays, frame: settings.frame, taken, now: new Date() }, ok.length);
-  for (const id of ok.slice(slots.length)) rejected.push({ id, reason: "投稿できる日が見つかりませんでした(設定の曜日・時間帯を確認してください)。" });
-  const updates = ok.slice(0, slots.length).map((id, i) => ({ id, at: slots[i] }));
+  // 投稿の日は、種別ごとに、設定の曜日・時間帯のうち、空いている日を順に割り当てる(ストーリーとリールは、別の枠)
+  const updates: { id: string; at: Date }[] = [];
+  for (const kind of [...new Set(ok.map((r) => r.kind))]) {
+    const ids = ok.filter((r) => r.kind === kind).map((r) => r.id);
+    const taken = await takenReelTimes(ids, kind);
+    const slots = pickNextSlots({ weekdays: settings.weekdays, frame: settings.frame, taken, now: new Date() }, ids.length);
+    for (const id of ids.slice(slots.length)) rejected.push({ id, reason: "投稿できる日が見つかりませんでした(設定の曜日・時間帯を確認してください)。" });
+    updates.push(...ids.slice(0, slots.length).map((id, i) => ({ id, at: slots[i] })));
+  }
   await prisma.$transaction(
     updates.map(({ id, at }) => prisma.instagramReel.update({ where: { id }, data: { status: "approved", scheduledAt: at, errorMessage: null, attempts: 0 } })),
     { timeout: 20_000 }

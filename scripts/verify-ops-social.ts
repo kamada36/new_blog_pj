@@ -323,6 +323,10 @@ async function main() {
   const reelFresh = await mkReel(postFresh.id, { status: "posted", mediaId: REEL_OK, postedAt: new Date(Date.now() - 2 * 86400000) });
   await mkReel(postOld.id, { status: "posted", mediaId: "media-reel-old", postedAt: new Date(Date.now() - 45 * 86400000) });
   await mkReel(postApproved.id, { status: "approved", mediaId: null, postedAt: null });
+  // ストーリー(kind=story)は24時間で消えるので、リールの指標には入れない
+  await prisma.instagramReel.create({
+    data: { postId: postFresh.id, kind: "story", caption: "c", status: "posted", mediaId: "media-story", postedAt: new Date(Date.now() - 86400000) },
+  });
 
   insightsMode = "ok";
   graphCalls.length = 0;

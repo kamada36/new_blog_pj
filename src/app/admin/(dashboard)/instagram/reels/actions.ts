@@ -9,6 +9,7 @@ import { fromJstInputValue } from "@/lib/instagram/schedule";
 import { approveReels, createReel, deleteReel, failVideoBuild, renderReelPages, rescheduleReel, retryReel, revertReelToDraft, saveReelCaption, skipReel, startVideoBuild, unapproveReel } from "@/lib/instagram/reel/store";
 import { executeVideoBuild } from "@/lib/instagram/reel/build";
 import { isNetlifyMode, triggerReelBackground } from "@/lib/instagram/reel/dispatch";
+import { REEL_KINDS } from "@/lib/instagram/reel/kinds";
 import { publishReel } from "@/lib/instagram/reel/publish";
 import { saveReelAutoSettings } from "@/lib/instagram/settings";
 import { REEL_DELAY_HOURS_MAX, REEL_DELAY_HOURS_MIN } from "@/lib/instagram/reel/autoSchedule";
@@ -34,14 +35,18 @@ async function requestOrigin(): Promise<string> {
 
 // ─── 作成 ───────────────────────────────────────────────────────────────
 
-/** 元の投稿から、リールを作る(動画は、このあと renderReelPagesAction → startReelVideoAction で作る)。 */
-export async function createReelAction(postId: string): Promise<ActionResult<{ id: string; sceneCount: number }>> {
+const kindSchema = z.enum(REEL_KINDS);
+
+/** 元の投稿から、ストーリー・リールを作る(動画は、このあと renderReelPagesAction → startReelVideoAction で作る)。 */
+export async function createReelAction(postId: string, kind: string): Promise<ActionResult<{ id: string; sceneCount: number }>> {
   if (!(await getSessionUser())) return { ok: false, error: SESSION_EXPIRED };
+  const parsedKind = kindSchema.safeParse(kind);
+  if (!parsedKind.success) return { ok: false, error: "種別(ストーリー・リール)が正しくありません。" };
   try {
-    return { ok: true, ...(await createReel(String(postId))) };
+    return { ok: true, ...(await createReel(String(postId), { kind: parsedKind.data })) };
   } catch (error) {
-    console.error("[instagram-reel] リールの作成に失敗しました:", error);
-    return { ok: false, error: errorMessage(error, "リールを作れませんでした。") };
+    console.error("[instagram-reel] 動画の作成に失敗しました:", error);
+    return { ok: false, error: errorMessage(error, "作成できませんでした。") };
   }
 }
 
@@ -199,10 +204,10 @@ export async function publishReelNowAction(id: string): Promise<ActionResult> {
 
 // ─── 自動作成の設定 ─────────────────────────────────────────────────────
 
+const delaySchema = z.number().int().min(REEL_DELAY_HOURS_MIN).max(REEL_DELAY_HOURS_MAX);
 const autoSettingsSchema = z.object({
-  auto: z.boolean(),
-  delayHours: z.number().int().min(REEL_DELAY_HOURS_MIN).max(REEL_DELAY_HOURS_MAX),
-  shareToFeed: z.boolean(),
+  story: z.object({ auto: z.boolean(), delayHours: delaySchema }),
+  reel: z.object({ auto: z.boolean(), delayHours: delaySchema, shareToFeed: z.boolean() }),
   bgm: z.boolean(),
 });
 

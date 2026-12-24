@@ -7,9 +7,12 @@ import { join, resolve } from "node:path";
 import { pickStartSec } from "./bgm";
 import { REEL_HEIGHT, REEL_WIDTH } from "./format";
 import type { PatternId, ReelPartSpec, ReelPattern } from "./patterns";
+import { SUMMARY_WIDTH, SUMMARY_X, TITLE_HEIGHT, TITLE_START_SEC, TITLE_TOP, type SummaryLayout } from "./summary";
 import { REEL_SECONDS } from "./timeline";
 
-// 告知リールの部品の画像(表紙・文字・ステッカーなど。パターンごとに違う)から、動画(MP4)を、ffmpegで組み立てる。
+// 部品の画像から、動画(MP4)を、ffmpegで組み立てる。
+//   ストーリー(告知動画): 表紙・文字・ステッカーなど(パターンごとに違う) → teaserFilter / buildTeaserVideo
+//   リール(投稿の内容を1枚にまとめた動画): 背景・見出し・各項目・最後の一言 → summaryFilter / buildSummaryVideo
 // ffmpeg は npm の ffmpeg-static が持つ実行ファイルを使う(Netlifyでは、バックグラウンド関数に同梱する。netlify.toml の included_files)。
 // この関数の中で `import "ffmpeg-static"` はしない: 関数は esbuild で1つのファイルにまとめるため、実行ファイルの場所を、まとめたファイルの位置から探してしまう。
 // 代わりに、実行時に、決まった場所から探す(findFfmpeg)。
@@ -168,31 +171,94 @@ const BGM_FILE = "bgm.audio";
 
 /**
  * BGMの音声のフィルタ。音源ごとの音量の差をそろえ(loudnorm。Instagramの標準的な音量に近い -14 LUFS)、頭は0.2秒、終わりは0.9秒かけて、音を出し入れする。
- * 入力の音声は、曲の途中から、動画の長さぶんだけ切り出したもの(teaserArgs の -ss / -t)。
+ * 入力の音声は、曲の途中から、動画の長さぶんだけ切り出したもの(reelArgs の -ss / -t)。
  */
-export function bgmFilter(index: number): string {
-  return `[${index}:a]aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.2,afade=t=out:st=${REEL_SECONDS - 0.9}:d=0.9,apad[aout]`;
+export function bgmFilter(index: number, durationSec: number = REEL_SECONDS): string {
+  return `[${index}:a]aformat=channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.2,afade=t=out:st=${round(durationSec - 0.9)}:d=0.9,apad[aout]`;
 }
 
-/** 動画を作る ffmpeg の引数(部品の画像は、同じフォルダの「名前.拡張子」)。bgm があれば、音声はBGM(曲の startSec 秒目から)、無ければ無音 */
-export function teaserArgs(pattern: ReelPattern, output: string, bgm?: { startSec: number }): string[] {
-  const parts = videoParts(pattern);
-  const loop = (p: ReelPartSpec) => ["-loop", "1", "-framerate", String(FPS), "-t", String(REEL_SECONDS), "-i", `${p.name}.${p.ext}`];
+const round = (n: number) => Math.round(n * 100) / 100;
+
+// ─── リール(投稿の内容を1枚にまとめた動画)の動き ──────────────────────────
+// 背景の上に、見出しのブロックが弾んで現れ、本編の項目が、1つずつ、右から滑り込んで現れ、最後に、キャラクターの一言が、下から上がってくる。
+// 位置は、すべて、部品の画像の左上(px)。部品の大きさは、summary.ts の配置と、同じ寸法で描いてある。
+
+/** 時刻 s から d 秒かけて、1 → 0 に近づく進み具合(滑り込みの距離に掛ける)。2乗で、終わりぎわをゆっくりにする */
+const slideLeft = (s: number, d: number) => `pow(clip(1-(t-${s})/${d},0,1),2)`;
+
+/** ffmpeg のフィルタ。入力は、layout.videoPartNames の順(0=背景 1=見出し 2〜=各項目 最後=最後の一言) */
+export function summaryFilter(layout: SummaryLayout): string {
+  const lines: string[] = [];
+  lines.push("[0:v]format=yuv420p[bg]");
+  const titleCx = SUMMARY_X + SUMMARY_WIDTH / 2;
+  const titleCy = TITLE_TOP + TITLE_HEIGHT / 2;
+  lines.push(`[1:v]format=rgba,${scaleBy(pop(TITLE_START_SEC, 1.06))}[t]`);
+  lines.push(`[bg][t]overlay=x='${titleCx}-w/2':y='${titleCy}-h/2':eval=frame[v0]`);
+  let last = "v0";
+  layout.items.forEach((item, i) => {
+    const input = 2 + i;
+    const next = `v${i + 1}`;
+    lines.push(`[${input}:v]format=rgba,${fadeIn(item.startSec, 0.3)}[i${i}]`);
+    lines.push(`[${last}][i${i}]overlay=x='${item.x}+150*${slideLeft(item.startSec, 0.4)}':y='${item.y}':eval=frame[${next}]`);
+    last = next;
+  });
+  const outroInput = 2 + layout.items.length;
+  const { outro } = layout;
+  lines.push(`[${outroInput}:v]format=rgba,${fadeIn(outro.startSec, 0.3)}[o]`);
+  lines.push(`[${last}][o]overlay=x='${outro.x}':y='${outro.y}+60*${slideLeft(outro.startSec, 0.4)}':eval=frame,format=yuv420p[vout]`);
+  return lines.join(";");
+}
+
+// ─── 組み立て ───────────────────────────────────────────────────────────
+
+interface VideoSpec {
+  /** 部品の画像のファイル名(同じフォルダの「名前.拡張子」)。ffmpegの入力の順 */
+  files: string[];
+  /** 映像のフィルタ(最後の出力は [vout]) */
+  filter: string;
+  durationSec: number;
+}
+
+/** 動画を作る ffmpeg の引数。bgm があれば、音声はBGM(曲の startSec 秒目から)、無ければ無音 */
+function reelArgs(spec: VideoSpec, output: string, bgm?: { startSec: number }): string[] {
+  const seconds = String(spec.durationSec);
+  const loop = (file: string) => ["-loop", "1", "-framerate", String(FPS), "-t", seconds, "-i", file];
   const audioInput = bgm
-    ? ["-ss", String(bgm.startSec), "-t", String(REEL_SECONDS), "-i", BGM_FILE]
+    ? ["-ss", String(bgm.startSec), "-t", seconds, "-i", BGM_FILE]
     : // 音声は、無音のAAC。Instagramが音声のない動画を弾くことがないよう、念のため付ける
-      ["-f", "lavfi", "-t", String(REEL_SECONDS), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"];
+      ["-f", "lavfi", "-t", seconds, "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"];
   return [
     // -stats: 進み具合(frame=…)を標準エラーに出す。時間切れ・失敗のときの原因調べに使う
     "-y", "-hide_banner", "-loglevel", "error", "-stats",
     "-filter_threads", String(THREADS), "-filter_complex_threads", "1",
-    ...parts.flatMap(loop),
+    ...spec.files.flatMap(loop),
     ...audioInput,
-    "-filter_complex", bgm ? `${teaserFilter(pattern.id)};${bgmFilter(parts.length)}` : teaserFilter(pattern.id), "-map", "[vout]", "-map", bgm ? "[aout]" : `${parts.length}:a`,
+    "-filter_complex", bgm ? `${spec.filter};${bgmFilter(spec.files.length, spec.durationSec)}` : spec.filter, "-map", "[vout]", "-map", bgm ? "[aout]" : `${spec.files.length}:a`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", String(THREADS), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
-    "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-shortest", "-t", String(REEL_SECONDS), "-movflags", "+faststart",
+    "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-shortest", "-t", seconds, "-movflags", "+faststart",
     output,
   ];
+}
+
+const fileOf = (p: ReelPartSpec) => `${p.name}.${p.ext}`;
+
+function teaserSpec(pattern: ReelPattern): VideoSpec {
+  return { files: videoParts(pattern).map(fileOf), filter: teaserFilter(pattern.id), durationSec: REEL_SECONDS };
+}
+
+function summarySpec(layout: SummaryLayout): VideoSpec {
+  const ext = new Map(layout.parts.map((p) => [p.name, p.ext]));
+  return { files: layout.videoPartNames.map((name) => `${name}.${ext.get(name)}`), filter: summaryFilter(layout), durationSec: layout.durationSec };
+}
+
+/** ストーリーの動画を作る ffmpeg の引数(部品の画像は、同じフォルダの「名前.拡張子」)。bgm があれば、音声はBGM(曲の startSec 秒目から)、無ければ無音 */
+export function teaserArgs(pattern: ReelPattern, output: string, bgm?: { startSec: number }): string[] {
+  return reelArgs(teaserSpec(pattern), output, bgm);
+}
+
+/** リールの動画を作る ffmpeg の引数 */
+export function summaryArgs(layout: SummaryLayout, output: string, bgm?: { startSec: number }): string[] {
+  return reelArgs(summarySpec(layout), output, bgm);
 }
 
 /** 音源の長さ(秒)。ffprobe が無いので、ffmpeg -i の表示(Duration: 00:02:31.45)から読む。読めなければ null */
@@ -215,25 +281,21 @@ function probeDuration(binary: string, cwd: string): Promise<number | null> {
 }
 
 /**
- * 部品の画像から、告知リールのMP4を組み立てる。parts は、部品の名前 → 画像。長さ(秒)も返す。
+ * 部品の画像をフォルダへ書き出して、ffmpegで動画にする。parts は、部品の名前 → 画像。
  * bgm(音源の中身)があれば、曲のランダムな位置から、動画の長さぶんをBGMにする。BGMで失敗したら、無音で作り直す(bgmUsed が false になる)。
  */
-export async function buildTeaserVideo(
-  pattern: ReelPattern,
-  parts: Record<string, Buffer>,
-  bgm?: Buffer | null
-): Promise<{ video: Buffer; durationSec: number; bgmUsed: boolean }> {
+async function buildVideo(kind: string, spec: VideoSpec, need: string[], parts: Record<string, Buffer>, bgm?: Buffer | null): Promise<{ video: Buffer; durationSec: number; bgmUsed: boolean }> {
   const binary = await usableFfmpeg();
   // 原因調べのために、動かす環境(見かけのコア数・メモリ・スレッド数)を残す
-  console.log(`[instagram-reel] ffmpeg: ${binary} / パターン ${pattern.id} / コア数 ${cpus().length}, 空きメモリ ${Math.round(freemem() / 1048576)}MB, スレッド ${THREADS}`);
+  console.log(`[instagram-reel] ffmpeg: ${binary} / ${kind} / コア数 ${cpus().length}, 空きメモリ ${Math.round(freemem() / 1048576)}MB, スレッド ${THREADS}`);
   const dir = await mkdtemp(join(tmpdir(), "reel-"));
   const startedAt = Date.now();
   try {
-    // 部品のファイル名(名前.拡張子。teaserArgs と同じ)。パスは、決まった文字列で書く(動的に組み立てると、ビルドが、プロジェクト全体を同梱対象にしてしまう)
-    const need = new Set(videoParts(pattern).map((p) => p.name));
-    const missing = [...need].filter((name) => !parts[name]);
+    // 部品のファイル名(名前.拡張子。reelArgs と同じ)。パスは、決まった文字列で書く(動的に組み立てると、ビルドが、プロジェクト全体を同梱対象にしてしまう)
+    const needed = new Set(need);
+    const missing = [...needed].filter((name) => !parts[name]);
     if (missing.length > 0) throw new Error(`部品「${missing.join("・")}」がありません。`);
-    const put = (name: string, path: string) => (need.has(name) ? writeFile(path, parts[name]) : undefined);
+    const put = (name: string, path: string) => (needed.has(name) ? writeFile(path, parts[name]) : undefined);
     await Promise.all([
       put("cover", join(dir, "cover.jpg")),
       put("paper", join(dir, "paper.jpg")),
@@ -244,23 +306,43 @@ export async function buildTeaserVideo(
       put("head", join(dir, "head.png")),
       put("main", join(dir, "main.png")),
       put("sub", join(dir, "sub.png")),
+      put("bg", join(dir, "bg.jpg")),
+      put("title", join(dir, "title.png")),
+      put("item1", join(dir, "item1.png")),
+      put("item2", join(dir, "item2.png")),
+      put("item3", join(dir, "item3.png")),
+      put("item4", join(dir, "item4.png")),
+      put("item5", join(dir, "item5.png")),
+      put("item6", join(dir, "item6.png")),
+      put("item7", join(dir, "item7.png")),
+      put("outro", join(dir, "outro.png")),
     ]);
     let bgmUsed = false;
     if (bgm) {
       try {
         await writeFile(join(dir, "bgm.audio"), bgm);
-        const startSec = pickStartSec((await probeDuration(binary, dir)) ?? 0);
-        await run(binary, teaserArgs(pattern, "reel.mp4", { startSec }), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て(BGMあり)" });
+        const startSec = pickStartSec((await probeDuration(binary, dir)) ?? 0, undefined, spec.durationSec);
+        await run(binary, reelArgs(spec, "reel.mp4", { startSec }), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: `${kind}の組み立て(BGMあり)` });
         bgmUsed = true;
         console.log(`[instagram-reel] BGM: 曲の ${startSec}秒目から`);
       } catch (error) {
         console.error("[instagram-reel] BGMを入れられなかったため、無音で作り直します:", error);
       }
     }
-    if (!bgmUsed) await run(binary, teaserArgs(pattern, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: "告知リールの組み立て" });
+    if (!bgmUsed) await run(binary, reelArgs(spec, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: `${kind}の組み立て` });
     console.log(`[instagram-reel] 組み立て: ${Date.now() - startedAt}ms`);
-    return { video: await readFile(join(dir, "reel.mp4")), durationSec: REEL_SECONDS, bgmUsed };
+    return { video: await readFile(join(dir, "reel.mp4")), durationSec: spec.durationSec, bgmUsed };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** ストーリー(告知動画)のMP4を、部品の画像から組み立てる。長さ(秒)も返す。 */
+export async function buildTeaserVideo(pattern: ReelPattern, parts: Record<string, Buffer>, bgm?: Buffer | null): Promise<{ video: Buffer; durationSec: number; bgmUsed: boolean }> {
+  return buildVideo(`ストーリー(パターン ${pattern.id})`, teaserSpec(pattern), videoParts(pattern).map((p) => p.name), parts, bgm);
+}
+
+/** リール(投稿の内容を1枚にまとめた動画)のMP4を、部品の画像から組み立てる。 */
+export async function buildSummaryVideo(layout: SummaryLayout, parts: Record<string, Buffer>, bgm?: Buffer | null): Promise<{ video: Buffer; durationSec: number; bgmUsed: boolean }> {
+  return buildVideo("リール", summarySpec(layout), layout.videoPartNames, parts, bgm);
 }

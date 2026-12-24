@@ -133,13 +133,15 @@ async function main() {
   const keys: string[] = [];
 
   try {
-    // ── 作成(1つの投稿に1本まで) ──
-    const created = await createReel(post.id);
+    // ══ ストーリー(告知動画): 作成 → 部品 → 動画 → 承認 → 投稿(STORIES) ══
+    // ── 作成(1つの投稿に、種別ごとに1本まで) ──
+    const created = await createReel(post.id, { kind: "story" });
     assert.equal(created.sceneCount, lookFor(created.id).pattern.parts.length);
-    await assert.rejects(() => createReel(post.id), /すでに/);
-    await assert.rejects(() => createReel(draftPost.id), /投稿し終えた/);
+    await assert.rejects(() => createReel(post.id, { kind: "story" }), /すでに/);
+    await assert.rejects(() => createReel(draftPost.id, { kind: "story" }), /投稿し終えた/);
+    assert.equal((await prisma.instagramReel.findUniqueOrThrow({ where: { id: created.id } })).kind, "story");
     const reel0 = await prisma.instagramReel.findUniqueOrThrow({ where: { id: created.id } });
-    assert.equal(reel0.caption, buildReelCaption("リールのテスト記事", ["#未経験転職", "#IT転職"]), "キャプションは、告知用の文面になる");
+    assert.equal(reel0.caption, buildReelCaption("リールのテスト記事", ["#未経験転職", "#IT転職"]), "ストーリーのキャプションは、告知用の文面(投稿には使わない)");
     assert.match(reel0.caption, /フィードの投稿をチェック/);
     assert.equal(reel0.videoStatus, "none");
 
@@ -282,15 +284,16 @@ async function main() {
     assert.equal(afterApprove.status, "approved");
     assert.ok(afterApprove.scheduledAt && afterApprove.scheduledAt.getTime() > Date.now());
 
-    // リールの枠は、カルーセルの枠とは別(リールの予定日時は、リールの枠だけに数えられる)
+    // 動画の枠は、カルーセルの枠とは別。ストーリーとリールも、別の枠(予定日時は、同じ種別の枠だけに数えられる)
     const { takenTimes } = await import("../src/lib/instagram/store");
-    assert.ok(!(await takenTimes([])).some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "リールの予定は、カルーセルの枠に数えない");
-    assert.ok((await takenReelTimes([])).some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "リールの予定は、リールの枠に数える");
+    assert.ok(!(await takenTimes([])).some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "ストーリーの予定は、カルーセルの枠に数えない");
+    assert.ok((await takenReelTimes([], "story")).some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "ストーリーの予定は、ストーリーの枠に数える");
+    assert.ok(!(await takenReelTimes([], "reel")).some((t) => t.getTime() === afterApprove.scheduledAt!.getTime()), "ストーリーの予定は、リールの枠には数えない");
 
     // ── 定期実行 → バックグラウンド関数 → 投稿 ──
     await prisma.instagramReel.update({ where: { id: created.id }, data: { scheduledAt: new Date(Date.now() - 60_000) } });
     const due = await publishDuePosts(24_000);
-    assert.equal(due.kind, "pending", "定期実行は、リールの投稿を依頼して、すぐに戻る");
+    assert.equal(due.kind, "pending", "定期実行は、動画の投稿を依頼して、すぐに戻る");
     assert.equal(backgroundRuns.length, 1);
     // 不正なトークンの呼び出しは、何もしない
     await reelBackground(new Request("https://site.test/.netlify/functions/instagram-reel-background", { method: "POST", headers: { "x-reel-token": "bad" }, body: JSON.stringify({ reelId: created.id, task: "publish" }) }));
@@ -306,11 +309,11 @@ async function main() {
 
     const create = igCalls.find((c) => c.method === "POST" && c.path === "ig-user-1/media");
     assert.ok(create);
-    assert.equal(create!.body.media_type, "REELS");
+    assert.equal(create!.body.media_type, "STORIES", "ストーリーとして投稿する");
     assert.equal(create!.body.video_url, built.videoUrl);
-    assert.equal(create!.body.cover_url, built.coverUrl);
-    assert.equal(create!.body.share_to_feed, "true");
-    assert.equal(create!.body.caption, "リール用に直したキャプション\n\n#IT転職");
+    assert.equal(create!.body.cover_url, undefined, "ストーリーには、表紙の指定がない");
+    assert.equal(create!.body.share_to_feed, undefined, "ストーリーには、フィード表示の指定がない");
+    assert.equal(create!.body.caption, undefined, "ストーリーには、キャプションがない");
     assert.equal(create!.body.access_token, "token-1");
     assert.ok(igCalls.some((c) => c.path === "ig-user-1/media_publish" && c.body.creation_id === "container-1"));
     console.log("Instagram APIの呼び出し:", igCalls.map((c) => `${c.method} ${c.path}`).join(" / "));
@@ -334,6 +337,100 @@ async function main() {
     assert.equal(await deleteReel(created.id), true);
     assert.equal(await prisma.instagramReel.count(), 0);
     assert.equal(await prisma.instagramPost.count(), 2, "元の投稿は残る");
+
+    // ══ リール(投稿の内容を1枚にまとめた動画): 作成 → 部品 → 動画(BGM) → 承認 → 投稿(REELS) ══
+    await prisma.instagramPost.update({ where: { id: post.id }, data: { script } });
+    {
+      const { summaryLayoutOf } = await import("../src/lib/instagram/reel/summary");
+      const layout = summaryLayoutOf(script);
+      assert.equal(layout.parts.length, 3 + script.slides.length + 1, "表紙・背景・見出し・項目・最後の一言");
+      assert.equal(layout.parts[0].name, "cover");
+
+      const made = await createReel(post.id, { kind: "reel" });
+      assert.equal(made.sceneCount, layout.parts.length);
+      await assert.rejects(() => createReel(post.id, { kind: "reel" }), /すでに/);
+      const row0 = await prisma.instagramReel.findUniqueOrThrow({ where: { id: made.id } });
+      assert.equal(row0.kind, "reel");
+      assert.equal(row0.caption, "投稿のキャプション\n\n#未経験転職", "リールのキャプションは、フィード投稿のキャプションから始まる");
+      // 同じ投稿に、ストーリーも作れる(別の種別)
+      const sibling = await createReel(post.id, { kind: "story" });
+      assert.notEqual(sibling.id, made.id);
+      assert.equal(await prisma.instagramReel.count({ where: { postId: post.id } }), 2);
+      await deleteReel(sibling.id);
+
+      const target = await loadReelTarget(made.id);
+      assert.equal(target.plan.layout?.durationSec, layout.durationSec);
+      const t4 = Date.now();
+      await Promise.all(Array.from({ length: Math.ceil(made.sceneCount / 2) }, (_, i) => i * 2).map((from) => renderReelPages(made.id, from, Math.min(2, made.sceneCount - from))));
+      console.log(`リール: 部品の画像 ${made.sceneCount} 個を描きました(${Date.now() - t4}ms)`);
+      await startVideoBuild(made.id);
+      const row1 = await prisma.instagramReel.findUniqueOrThrow({ where: { id: made.id } });
+      keys.push(...(row1.sceneKeys as string[]));
+      assert.equal((row1.sceneKeys as string[]).length, made.sceneCount);
+
+      // BGMの音源(あれば入る)を1曲置いて、組み立てる
+      const { putObjectToR2 } = await import("../src/lib/r2");
+      const bgmDir = await mkdtemp(join(tmpdir(), "bgm-reel-"));
+      await runFfmpeg(["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=523:duration=30", "-ac", "2", join(bgmDir, "reel-test.wav")]);
+      const bgmKey = `${bgmTestPrefix}/reel-test.wav`;
+      await putObjectToR2(bgmKey, await readFile(join(bgmDir, "reel-test.wav")), "audio/wav");
+      keys.push(bgmKey);
+      await rm(bgmDir, { recursive: true, force: true });
+
+      if (bundled) {
+        await reelBackground(new Request("https://site.test/.netlify/functions/instagram-reel-background", { method: "POST", headers: { "x-reel-token": reelToken("build", made.id) }, body: JSON.stringify({ reelId: made.id, task: "build" }) }));
+      } else await executeVideoBuild(made.id);
+      const row2 = await prisma.instagramReel.findUniqueOrThrow({ where: { id: made.id } });
+      assert.equal(row2.videoStatus, "ready", `動画の状態: ${row2.videoStatus} ${row2.videoError ?? ""}`);
+      assert.equal(row2.videoHash, target.hash);
+      assert.equal(row2.durationSec, layout.durationSec, "リールの長さは、項目の数で決まる");
+      assert.ok(row2.bgmName === "reel-test", `BGM: ${row2.bgmName}`);
+      keys.push(row2.videoKey!);
+      const reelSpans = await videoSpans(row2.videoUrl!);
+      assert.ok(Math.abs(reelSpans.video - layout.durationSec) < 0.3 && Math.abs(reelSpans.audio - layout.durationSec) < 0.3, `音声・映像の長さ: ${JSON.stringify(reelSpans)} (期待 ${layout.durationSec})`);
+      assert.ok((await meanVolume(row2.videoUrl!)) > -40, "BGMが入っている");
+      const cover = await realFetch(row2.coverUrl!);
+      assert.equal(cover.status, 200);
+      assert.equal(cover.headers.get("content-type"), "image/jpeg", "表紙は、JPEG");
+      console.log(`リール: 動画 ${row2.durationSec}秒(BGM ${row2.bgmName})`);
+
+      // 台本が変わると、動画は古くなる(承認できない)
+      await prisma.instagramPost.update({ where: { id: post.id }, data: { script: { ...script, slides: script.slides.slice(0, 2).map((s, i) => (i === 0 ? { ...s, heading: "見出しを変えた" } : s)) } } });
+      const staleReel = await approveReels([made.id]);
+      assert.equal(staleReel.approved, 0);
+      assert.match(staleReel.rejected[0].reason, /最新ではありません/);
+      await prisma.instagramPost.update({ where: { id: post.id }, data: { script } });
+
+      // 承認 → 予定は、リールの枠に入る
+      await prisma.instagramSetting.upsert({ where: { id: "default" }, update: { igUserId: "ig-user-1", igUsername: "tester", accessToken: "token-1", weekdays: "0,1,2,3,4,5,6" }, create: { id: "default", igUserId: "ig-user-1", igUsername: "tester", accessToken: "token-1", weekdays: "0,1,2,3,4,5,6" } });
+      await saveReelCaption(made.id, "リール用のキャプション\n\n#IT転職");
+      const approvedReel = await approveReels([made.id]);
+      assert.equal(approvedReel.approved, 1, JSON.stringify(approvedReel));
+      const scheduled = (await prisma.instagramReel.findUniqueOrThrow({ where: { id: made.id } })).scheduledAt!;
+      assert.ok((await takenReelTimes([], "reel")).some((t) => t.getTime() === scheduled.getTime()));
+      assert.ok(!(await takenReelTimes([], "story")).some((t) => t.getTime() === scheduled.getTime()));
+
+      // 投稿: REELS で、キャプション・表紙・フィード表示を付ける。設定を変えると、フィード表示も変わる
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelShareToFeed: false } });
+      await prisma.instagramReel.update({ where: { id: made.id }, data: { scheduledAt: new Date(Date.now() - 60_000), creationId: null } });
+      igCalls.length = 0;
+      assert.equal((await publishReel(made.id, 12 * 60_000)).kind, "posted");
+      const reelCreate = igCalls.find((c) => c.method === "POST" && c.path === "ig-user-1/media")!;
+      assert.equal(reelCreate.body.media_type, "REELS");
+      assert.equal(reelCreate.body.video_url, row2.videoUrl);
+      assert.equal(reelCreate.body.cover_url, row2.coverUrl);
+      assert.equal(reelCreate.body.caption, "リール用のキャプション\n\n#IT転職");
+      assert.equal(reelCreate.body.share_to_feed, "false");
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelShareToFeed: true } });
+      // ストーリー・リールの投稿(posted)は、元の投稿と一緒には消せない(履歴)
+      const { deletePost } = await import("../src/lib/instagram/store");
+      assert.equal(await deletePost(post.id), false);
+      // 運用の指標は、リールだけを追う(ストーリーは対象外)
+      assert.equal(await prisma.instagramReel.count({ where: { kind: "reel", status: "posted", mediaId: { not: null } } }), 1);
+      // この後の自動作成の確認のため、リールを消す(投稿済みの行を、下書きに戻してから削除)
+      await prisma.instagramReel.delete({ where: { id: made.id } });
+    }
+
     // ── 自動作成(第2段階) ──
     const jst = (iso: string) => new Date(iso + "+09:00");
     const jstHour = (d: Date) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tokyo", hour: "2-digit", hour12: false }).format(d));
@@ -373,19 +470,20 @@ async function main() {
       const draftOnly = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 7, script, caption: "未投稿" } });
 
       // 設定がオフなら、何もしない
-      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: false } });
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { storyAuto: false, reelAuto: false } });
       assert.equal((await runReelAutoTick({ dispatchBuild })).kind, "disabled");
       assert.equal(dispatched.length, 0);
 
-      // オンにすると、直近に投稿した1件だけが、リールになる(古い投稿・未投稿は対象外)
-      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: true, reelDelayHours: 3 } });
+      // ストーリーだけオンにすると、直近に投稿した1件だけが、ストーリーになる(古い投稿・未投稿は対象外)
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { storyAuto: true, storyDelayHours: 3 } });
       const t3 = Date.now();
       const tick = await runReelAutoTick({ dispatchBuild });
       assert.equal(tick.kind, "started", JSON.stringify(tick));
       console.log(`自動作成: ${Date.now() - t3}ms`);
       assert.equal(dispatched.length, 1);
-      const autoReel = await prisma.instagramReel.findUniqueOrThrow({ where: { postId: freshPost.id } });
+      const autoReel = await prisma.instagramReel.findUniqueOrThrow({ where: { postId_kind: { postId: freshPost.id, kind: "story" } } });
       assert.equal(autoReel.auto, true);
+      assert.equal(await prisma.instagramReel.count({ where: { postId: freshPost.id, kind: "reel" } }), 0, "リールの自動作成はオフなので、作らない");
       assert.equal(autoReel.videoStatus, "ready", `動画の状態: ${autoReel.videoStatus} ${autoReel.videoError ?? ""}`);
       assert.match(autoReel.caption, /フィードの投稿をチェック/);
       keys.push(...(autoReel.sceneKeys as string[]), autoReel.videoKey!);
@@ -408,26 +506,45 @@ async function main() {
 
       // 設定が、作っている間にオフになったら、承認しない(承認待ちのまま)
       await prisma.instagramPost.update({ where: { id: oldPost.id }, data: { postedAt: new Date() } });
-      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: true } });
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { storyAuto: true } });
       const second = await runReelAutoTick({
         dispatchBuild: async (id) => {
-          await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelAuto: false } });
+          await prisma.instagramSetting.update({ where: { id: "default" }, data: { storyAuto: false } });
           await executeVideoBuild(id);
         },
       });
       assert.equal(second.kind, "started");
-      const secondReel = await prisma.instagramReel.findUniqueOrThrow({ where: { postId: oldPost.id } });
+      const secondReel = await prisma.instagramReel.findUniqueOrThrow({ where: { postId_kind: { postId: oldPost.id, kind: "story" } } });
       keys.push(...(secondReel.sceneKeys as string[]), ...(secondReel.videoKey ? [secondReel.videoKey] : []));
       assert.equal(secondReel.videoStatus, "ready");
       assert.equal(secondReel.status, "draft", "設定がオフなら、自動承認しない");
 
-      // share_to_feed の設定が、投稿の依頼に反映される
-      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelShareToFeed: false } });
+      // 自動作成のストーリーは、ストーリーとして投稿される
       await prisma.instagramReel.update({ where: { id: autoReel.id }, data: { scheduledAt: new Date(Date.now() - 60_000), creationId: null } });
       igCalls.length = 0;
       assert.equal((await publishReel(autoReel.id, 12 * 60_000)).kind, "posted");
-      assert.equal(igCalls.find((c) => c.path === "ig-user-1/media")!.body.share_to_feed, "false");
-      await prisma.instagramSetting.update({ where: { id: "default" }, data: { reelShareToFeed: true } });
+      assert.equal(igCalls.find((c) => c.path === "ig-user-1/media")!.body.media_type, "STORIES");
+
+      // ── リールの自動作成: ストーリーとリールの両方がオンなら、1回の実行に1件ずつ(ストーリー → リール) ──
+      await prisma.instagramSetting.update({ where: { id: "default" }, data: { storyAuto: true, reelAuto: true, reelDelayHours: 3 } });
+      const bothPost = await prisma.instagramPost.create({ data: { articleId: article.id, variant: 8, script, caption: "両方用", status: "posted", postedAt: new Date(Date.now() - 20 * 60 * 1000) } });
+      // ストーリーが無い投稿は bothPost だけ(先に、そのストーリー)。リールが無い投稿は、freshPost・oldPost・bothPost の3つ(古い投稿から)
+      const seen: string[] = [];
+      for (let i = 0; i < 8; i++) {
+        const tickBoth = await runReelAutoTick({ dispatchBuild });
+        if (tickBoth.kind !== "started") {
+          assert.equal(tickBoth.kind, "none", JSON.stringify(tickBoth));
+          break;
+        }
+        const row = await prisma.instagramReel.findUniqueOrThrow({ where: { id: tickBoth.reelId } });
+        assert.equal(tickBoth.reelKind, row.kind);
+        assert.equal(row.videoStatus, "ready", `動画の状態: ${row.videoStatus} ${row.videoError ?? ""}`);
+        assert.equal(row.status, "approved", "動画ができたら、自動で承認される");
+        keys.push(...(row.sceneKeys as string[]), ...(row.videoKey ? [row.videoKey] : []));
+        seen.push(row.kind);
+      }
+      assert.deepEqual(seen, ["story", "reel", "reel", "reel"], "1回に1件。ストーリーが先、そのあとリール");
+      assert.equal(await prisma.instagramReel.count({ where: { postId: bothPost.id } }), 2, "同じ投稿に、ストーリーとリールの両方ができる");
     }
     console.log("すべて成功しました。");
   } finally {

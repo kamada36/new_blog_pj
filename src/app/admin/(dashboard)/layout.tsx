@@ -13,7 +13,7 @@ const NAV_ITEMS = [
   { href: "/admin/affiliates", label: "アフィリエイト" },
   { href: "/admin/sns", label: "SNS投稿" },
   { href: "/admin/instagram", label: "Instagram投稿" },
-  { href: "/admin/instagram/reels", label: "Instagramリール" },
+  { href: "/admin/instagram/reels", label: "Instagramストーリー・リール" },
   { href: "/admin/generate", label: "AI記事生成" },
   { href: "/admin/rewrite", label: "AIリライト" },
   { href: "/admin/media", label: "メディア" },

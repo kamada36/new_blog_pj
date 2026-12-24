@@ -45,18 +45,18 @@ export async function buildReelVideo(reelId: string, sceneCount: number, onProgr
   return withOneRetry(() => startReelVideoAction(reelId));
 }
 
-/** 元の投稿からリールを作り、続けて動画を作り始める。リールの作成だけ成功して動画に失敗したときは、リールは残る(id を返す)。 */
-export async function createReelWithVideo(postId: string, onProgress?: Progress): Promise<StepResult<{ id: string }> | { ok: false; error: string; id: string }> {
-  onProgress?.("リールを作成中…");
+/** 元の投稿からストーリー・リールを作り、続けて動画を作り始める。行の作成だけ成功して動画に失敗したときは、行は残る(id を返す)。 */
+export async function createReelWithVideo(postId: string, kind: string, onProgress?: Progress): Promise<StepResult<{ id: string }> | { ok: false; error: string; id: string }> {
+  onProgress?.("作成中…");
   let created;
   try {
-    created = await createReelAction(postId);
+    created = await createReelAction(postId, kind);
   } catch (error) {
-    return { ok: false, error: friendlyError(error, "リールを作れませんでした。") };
+    return { ok: false, error: friendlyError(error, "作成できませんでした。") };
   }
   if (!created.ok) return created;
   const built = await buildReelVideo(created.id, created.sceneCount, onProgress);
-  if (!built.ok) return { ok: false, id: created.id, error: `リールは作成しましたが、動画を作り始められませんでした(${built.error})。一覧の「動画を作り直す」で再試行できます。` };
+  if (!built.ok) return { ok: false, id: created.id, error: `作成しましたが、動画を作り始められませんでした(${built.error})。一覧の「動画を作り直す」で再試行できます。` };
   return { ok: true, id: created.id };
 }
 
