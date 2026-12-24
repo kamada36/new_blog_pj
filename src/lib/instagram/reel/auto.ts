@@ -1,19 +1,21 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
-import { AUTO_LOOKBACK_MS, hasAutoReelWork } from "./autoWork";
+import { AUTO_LOOKBACK_MS, enabledAutoKinds, hasAutoReelWork, postWithoutKind } from "./autoWork";
+import type { ReelKind } from "./kinds";
 import { createReel, renderReelPages, startVideoBuild } from "./store";
 import { loadReelTarget } from "./target";
 
-// リールの自動作成。フィード(カルーセル)の投稿のあと、その投稿の告知リールを、自動で作る。
+// ストーリー・リールの自動作成。フィード(カルーセル)の投稿のあと、その投稿のストーリー(告知動画)・リール(内容をまとめた動画)を、自動で作る。
 // 1回の実行(1時間おき。定期実行の関数が、サイトのAPIを呼ぶ)で、1件だけ進める。
-//   ① 投稿済み(直近の一定時間)で、まだリールのない投稿 → リールを作る → 部品の画像を描く → 動画の組み立てを始める
-//   ② 動画ができたら、自動で承認する(build.ts の最後。投稿の予定は、フィード投稿の約3時間後)
+//   ① 投稿済み(直近の一定時間)で、まだ動画のない投稿 → 動画の行を作る → 部品の画像を描く → 動画の組み立てを始める
+//   ② 動画ができたら、自動で承認する(build.ts の最後。投稿の予定は、設定した、フィード投稿の何時間か後)
+// 自動作成がオンの種別だけが対象。ストーリー → リールの順に見る(同じ投稿のストーリーとリールは、別々の回で作る)。
 // 画像を描く処理(satori・sharp)は、Netlifyのバックグラウンド・定期実行の関数の中では動かせないため、サイト(Next.js)の側で行う。
 
 export type AutoTickResult =
   | { kind: "disabled" }
   | { kind: "none" }
-  | { kind: "started"; reelId: string; resumed: boolean }
+  | { kind: "started"; reelId: string; reelKind: ReelKind; resumed: boolean }
   | { kind: "error"; message: string };
 
 export interface AutoTickOptions {
@@ -26,37 +28,43 @@ export interface AutoTickOptions {
 export async function runReelAutoTick(options: AutoTickOptions): Promise<AutoTickResult> {
   const now = options.now ?? new Date();
   if (!(await hasAutoReelWork(now))) {
-    const setting = await prisma.instagramSetting.findUnique({ where: { id: "default" }, select: { reelAuto: true } });
-    return setting?.reelAuto ? { kind: "none" } : { kind: "disabled" };
+    return (await enabledAutoKinds()).length > 0 ? { kind: "none" } : { kind: "disabled" };
   }
+  const kinds = await enabledAutoKinds();
   const since = new Date(now.getTime() - AUTO_LOOKBACK_MS);
 
-  // 途中で止まった(リールはあるが、部品が描かれていない)ものが先。なければ、新しい投稿
+  // 途中で止まった(動画の行はあるが、部品が描かれていない)ものが先。なければ、新しい投稿
   let reelId: string | null = null;
+  let reelKind: ReelKind = "reel";
   let resumed = false;
   const interrupted = await prisma.instagramReel.findFirst({
-    where: { auto: true, status: "draft", videoStatus: "none", createdAt: { gte: since } },
+    where: { auto: true, kind: { in: kinds }, status: "draft", videoStatus: "none", createdAt: { gte: since } },
     orderBy: { createdAt: "asc" },
-    select: { id: true },
+    select: { id: true, kind: true },
   });
   try {
     if (interrupted) {
       reelId = interrupted.id;
+      reelKind = interrupted.kind === "story" ? "story" : "reel";
       resumed = true;
     } else {
-      const post = await prisma.instagramPost.findFirst({
-        where: { status: "posted", postedAt: { gte: since }, reel: null },
-        orderBy: { postedAt: "asc" },
-        select: { id: true },
-      });
-      if (!post) return { kind: "none" };
-      reelId = (await createReel(post.id, { auto: true })).id;
+      let found: { kind: ReelKind; postId: string } | null = null;
+      for (const kind of kinds) {
+        const post = await postWithoutKind(kind, since);
+        if (post) {
+          found = { kind, postId: post.id };
+          break;
+        }
+      }
+      if (!found) return { kind: "none" };
+      reelKind = found.kind;
+      reelId = (await createReel(found.postId, { kind: found.kind, auto: true })).id;
     }
     const target = await loadReelTarget(reelId);
     await renderReelPages(reelId, 0, target.sceneCount);
     await startVideoBuild(reelId);
     await options.dispatchBuild(reelId);
-    return { kind: "started", reelId, resumed };
+    return { kind: "started", reelId, reelKind, resumed };
   } catch (error) {
     const message = error instanceof Error ? error.message : "不明なエラーが発生しました。";
     console.error("[instagram-reel] 自動作成に失敗しました:", error);

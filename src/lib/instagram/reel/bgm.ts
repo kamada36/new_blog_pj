@@ -57,10 +57,10 @@ export function pickBgm<T extends { name: string }>(tracks: T[], lastName: strin
 
 /**
  * 曲のどこから使うか(秒)。曲の頭は、静かな前奏のことが多いので、最後に動画の長さ(+余裕)が残る範囲で、ランダムに選ぶ。
- * 曲が短ければ、頭から。
+ * 曲が短ければ、頭から。videoSec は、動画の長さ(秒)。
  */
-export function pickStartSec(durationSec: number, random: () => number = Math.random): number {
-  const room = durationSec - REEL_SECONDS - 0.5;
+export function pickStartSec(durationSec: number, random: () => number = Math.random, videoSec: number = REEL_SECONDS): number {
+  const room = durationSec - videoSec - 0.5;
   if (!(room > 0)) return 0;
   return Math.round(random() * room * 10) / 10;
 }

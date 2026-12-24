@@ -102,6 +102,15 @@ export async function createReelContainer(userId: string, token: string, input: 
   return res.id;
 }
 
+/**
+ * ストーリーの動画のコンテナを作る。動画は、リールと同じく、公開URL(MP4・H.264・AAC・縦長)。
+ * ストーリーには、キャプション・表紙・フィード表示の指定がない(指定しても無視される)。24時間で消える。
+ */
+export async function createStoryContainer(userId: string, token: string, input: { videoUrl: string }): Promise<string> {
+  const res = await call<{ id: string }>("POST", `${userId}/media`, token, { media_type: "STORIES", video_url: input.videoUrl });
+  return res.id;
+}
+
 export type ContainerStatus = "FINISHED" | "IN_PROGRESS" | "ERROR" | "EXPIRED" | "PUBLISHED";
 
 export async function fetchContainerStatus(containerId: string, token: string): Promise<{ code: ContainerStatus; detail?: string }> {

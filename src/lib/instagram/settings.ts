@@ -66,18 +66,16 @@ export interface InstagramSettingsView {
   tokenExpiresAt: Date | null;
   /** スライド・キャプションの設定 */
   content: InstagramContentSettings;
-  /** リールの自動作成の設定 */
+  /** ストーリー・リールの自動作成の設定 */
   reel: ReelAutoSettings;
 }
 
 export interface ReelAutoSettings {
-  /** フィード投稿のあと、リールを自動で作って投稿するか */
-  auto: boolean;
-  /** フィード投稿から、リールを投稿するまでの時間(時間) */
-  delayHours: number;
-  /** リールを、フィードにも表示するか */
-  shareToFeed: boolean;
-  /** 動画に、BGM(R2の instagram/bgm/ の音源から、ランダム)を付けるか */
+  /** ストーリー(告知動画): フィード投稿のあと、自動で作って投稿するか・何時間後に投稿するか */
+  story: { auto: boolean; delayHours: number };
+  /** リール(投稿の内容をまとめた動画): 同上。shareToFeed は、リールをフィードにも表示するか */
+  reel: { auto: boolean; delayHours: number; shareToFeed: boolean };
+  /** 動画(ストーリー・リールの両方)に、BGM(R2の instagram/bgm/ の音源から、ランダム)を付けるか */
   bgm: boolean;
 }
 
@@ -91,12 +89,23 @@ export async function getInstagramSettings(): Promise<InstagramSettingsView> {
     username: row.igUsername,
     tokenExpiresAt: row.tokenExpiresAt,
     content: contentOf(row),
-    reel: { auto: row.reelAuto, delayHours: normalizeDelayHours(row.reelDelayHours), shareToFeed: row.reelShareToFeed, bgm: row.reelBgm },
+    reel: {
+      story: { auto: row.storyAuto, delayHours: normalizeDelayHours(row.storyDelayHours) },
+      reel: { auto: row.reelAuto, delayHours: normalizeDelayHours(row.reelDelayHours), shareToFeed: row.reelShareToFeed },
+      bgm: row.reelBgm,
+    },
   };
 }
 
 export async function saveReelAutoSettings(input: ReelAutoSettings): Promise<void> {
-  const data = { reelAuto: input.auto, reelDelayHours: normalizeDelayHours(input.delayHours), reelShareToFeed: input.shareToFeed, reelBgm: input.bgm };
+  const data = {
+    storyAuto: input.story.auto,
+    storyDelayHours: normalizeDelayHours(input.story.delayHours),
+    reelAuto: input.reel.auto,
+    reelDelayHours: normalizeDelayHours(input.reel.delayHours),
+    reelShareToFeed: input.reel.shareToFeed,
+    reelBgm: input.bgm,
+  };
   await prisma.instagramSetting.upsert({ where: { id: "default" }, update: data, create: { id: "default", ...data } });
 }
 

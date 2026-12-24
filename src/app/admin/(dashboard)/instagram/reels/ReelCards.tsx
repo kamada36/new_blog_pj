@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CAPTION_MAX_CHARS, countChars, IG_STATUS_LABELS, isIgStatus, type IgStatus } from "@/lib/instagram/format";
+import { REEL_KIND_LABELS, type ReelKind } from "@/lib/instagram/reel/kinds";
 import { friendlyError } from "../stagedClient";
 import {
   approveReelAction,
@@ -19,6 +20,8 @@ import { rebuildReelVideo } from "./stagedClient";
 
 export interface ReelRow {
   id: string;
+  /** story = ストーリー(告知動画) / reel = リール(投稿の内容をまとめた動画) */
+  kind: ReelKind;
   title: string;
   variantLabel: string;
   status: string;
@@ -28,9 +31,9 @@ export interface ReelRow {
   videoUrl: string | null;
   coverUrl: string | null;
   durationSec: number | null;
-  /** 動画の見せ方(パターン)の名前 */
+  /** 動画の見せ方(ストーリーはパターン、リールは項目の数)の名前 */
   lookLabel: string;
-  /** 投稿のあと、自動で作ったリール */
+  /** 投稿のあと、自動で作った動画 */
   auto: boolean;
   /** 動画に入れたBGMの名前(無音なら null) */
   bgmName: string | null;
@@ -74,7 +77,7 @@ function useAutoRefresh(active: boolean) {
 
 export function ReelCards({ reels, connected }: { reels: ReelRow[]; connected: boolean }) {
   useAutoRefresh(reels.some((r) => r.videoStatus === "building" || r.status === "publishing"));
-  if (reels.length === 0) return <p className="mt-4 rounded-2xl border border-border bg-surface p-6 text-sm text-foreground-muted">該当するリールはありません。</p>;
+  if (reels.length === 0) return <p className="mt-4 rounded-2xl border border-border bg-surface p-6 text-sm text-foreground-muted">該当するストーリー・リールはありません。</p>;
   return (
     <ul className="mt-4 flex flex-col gap-4">
       {reels.map((reel) => (
@@ -95,7 +98,10 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
   const status: IgStatus = isIgStatus(reel.status) ? reel.status : "draft";
   const building = reel.videoStatus === "building";
   const videoReady = reel.videoStatus === "ready" && Boolean(reel.videoUrl) && !reel.stale;
-  const captionOver = countChars(caption) > CAPTION_MAX_CHARS;
+  const label = REEL_KIND_LABELS[reel.kind];
+  /** ストーリーには、キャプションを付けられない */
+  const hasCaption = reel.kind === "reel";
+  const captionOver = hasCaption && countChars(caption) > CAPTION_MAX_CHARS;
 
   async function run(task: () => Promise<Result>, success: string) {
     setBusy(true);
@@ -161,7 +167,7 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${STATUS_CLASS[status]}`}>{IG_STATUS_LABELS[status]}</span>
-            <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-bold text-accent-dark">リール</span>
+            <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${reel.kind === "story" ? "bg-pink-100 text-pink-700" : "bg-accent-soft text-accent-dark"}`}>{label}</span>
             {reel.auto && <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-800">自動作成</span>}
             <span className="text-xs text-foreground-muted">{reel.variantLabel}</span>
             {building && <span className="text-xs font-semibold text-accent-dark">動画を作成中…</span>}
@@ -191,7 +197,9 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
             </p>
           )}
 
-          {reel.status !== "posted" && reel.status !== "publishing" ? (
+          {!hasCaption ? (
+            <p className="mt-3 text-xs text-foreground-muted">ストーリーには、キャプションを付けられません(投稿から24時間で消えます)。</p>
+          ) : reel.status !== "posted" && reel.status !== "publishing" ? (
             <div className="mt-3">
               <label className="block text-xs">
                 <span className="flex justify-between font-semibold">
@@ -238,7 +246,7 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
                 disabled={busy || building || !videoReady || !connected}
                 className={BUTTON}
                 onClick={() => {
-                  if (window.confirm("このリールを、いますぐInstagramに投稿します。よろしいですか?")) void run(() => publishReelNowAction(reel.id), "投稿を始めました。数分後に、状態が「投稿済み」になります。");
+                  if (window.confirm(`この${label}を、いますぐInstagramに投稿します。よろしいですか?`)) void run(() => publishReelNowAction(reel.id), "投稿を始めました。数分後に、状態が「投稿済み」になります。");
                 }}
               >
                 今すぐ投稿
@@ -265,7 +273,7 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
                 disabled={busy}
                 className={BUTTON}
                 onClick={() => {
-                  if (window.confirm("このリールを下書きに戻します。\n投稿の記録(URL・投稿日時)は消えます。\n\nInstagramにまだ残っている場合は、先にInstagram側で削除してください(そのまま再投稿すると、二重投稿になります)。\nよろしいですか?")) {
+                  if (window.confirm(`この${label}を下書きに戻します。\n投稿の記録(URL・投稿日時)は消えます。\n\nInstagramにまだ残っている場合は、先にInstagram側で削除してください(そのまま再投稿すると、二重投稿になります)。\nよろしいですか?`)) {
                     void run(() => revertReelToDraftAction(reel.id), "下書きに戻しました。");
                   }
                 }}
@@ -279,7 +287,7 @@ function ReelCard({ reel, connected }: { reel: ReelRow; connected: boolean }) {
                 disabled={busy}
                 className={DANGER_BUTTON}
                 onClick={() => {
-                  if (window.confirm("このリール(動画も)を削除します。元の投稿は残ります。よろしいですか?")) void run(() => deleteReelAction(reel.id), "削除しました。");
+                  if (window.confirm(`この${label}(動画も)を削除します。元の投稿は残ります。よろしいですか?`)) void run(() => deleteReelAction(reel.id), "削除しました。");
                 }}
               >
                 削除

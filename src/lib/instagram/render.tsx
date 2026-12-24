@@ -65,14 +65,14 @@ function uniqueChars(text: string): string {
   return [...new Set([...text])].filter((c) => c.trim() !== "").join("");
 }
 
-type SatoriFont = { name: string; data: ArrayBuffer; weight: 400 | 500 | 700 | 800 | 900; style: "normal" };
+export type SatoriFont = { name: string; data: ArrayBuffer; weight: 400 | 500 | 700 | 800 | 900; style: "normal" };
 
 /**
  * 使う文字だけを含むフォントを、太さごとに1つずつ取る。
  * 文字を何回かに分けて取り、同じ名前のフォントを複数渡すと、足りない文字の探し方で太さがばらつく(同じ行の文字の太さが違って見える)ため、
  * 必ず1つにまとめる。台本の上限(約1200字・重複を除けば数百字)なら、Googleは小さな1ファイルで返す。
  */
-async function loadFonts(allText: string, title: { text: string; font: CoverFont }): Promise<SatoriFont[]> {
+export async function loadFonts(allText: string, title: { text: string; font: CoverFont }): Promise<SatoriFont[]> {
   const chars = uniqueChars(allText + "0123456789/:.-→@_");
   const [body700, body900, brand, titleFont] = await Promise.all([
     loadGoogleFont("Noto Sans JP", 700, chars),
@@ -92,7 +92,7 @@ async function loadFonts(allText: string, title: { text: string; font: CoverFont
 const CHARACTER_OF: Record<Speaker, BalloonCharacter> = { resilient: "hukidasi1", aiko: "hukidasi2" };
 
 /** キャラクター画像(元は500×500の透過PNG)を、使う大きさに縮めてデータURIにする。 */
-async function loadCharacterImage(speaker: Speaker, emotion: Emotion, size: number): Promise<string> {
+export async function loadCharacterImage(speaker: Speaker, emotion: Emotion, size: number): Promise<string> {
   const url = resolveEmotionImageUrl(CHARACTER_OF[speaker], emotion);
   const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`キャラクター画像を取得できませんでした: ${url}`);
@@ -178,7 +178,7 @@ function balancedRows(phrases: string[], size: number, width: number): string[][
  * 文字を、文節(BudouX)のまとまりごとに折り返して描く。satoriは文字の途中でも折り返すため、「IT転|職」のような不自然な改行を防ぐ。
  * highlight を渡すと、文字の下に蛍光ペン風の帯を引く(折り返した行ごとに引かれる)。
  */
-function Phrases({
+export function Phrases({
   text,
   fontSize,
   weight = 700,
@@ -264,7 +264,7 @@ function Phrases({
 }
 
 /** 丸く切り抜いた、白い縁つきのキャラクター画像。元の画像は四角い色つきの背景を持つため、丸くして見栄えをそろえる。 */
-function Avatar({ src, size }: { src: string; size: number }) {
+export function Avatar({ src, size }: { src: string; size: number }) {
   const border = 10;
   return (
     <div style={{ display: "flex", width: size, height: size, borderRadius: 9999, overflow: "hidden", border: `${border}px solid ${COLOR.surface}`, boxShadow: "0 8px 24px rgba(46, 34, 32, 0.2)", flexShrink: 0, background: COLOR.accentSoft }}>
@@ -431,18 +431,18 @@ function countLines(text: string, size: number, width: number): number {
  * 小見出しがキャラクターと重なるため、行数×文字の大きさ×行の高さがこの高さに収まる大きさにする。
  */
 /** 表紙の大見出しを折り返す幅(縦長のフォントは、横に縮めるので、そのぶん広く取る。見積もりの誤差に備えて、少し余裕を見る) */
-function titleWidth(scaleX = 1): number {
-  return (940 / scaleX) * 0.95;
+export function titleWidth(scaleX = 1, baseWidth = 940): number {
+  return (baseWidth / scaleX) * 0.95;
 }
 
-function fitTitleSize(title: string, scaleX = 1, maxHeight = Infinity): number {
+export function fitTitleSize(title: string, scaleX = 1, maxHeight = Infinity, baseWidth = 940): number {
   const heightOf = (lines: number, size: number) => lines * size * TITLE_LINE_HEIGHT;
   const phrases = splitPhrases(title);
   // 1つの文節(「マイナンバーカードの」など)が幅を超える大きさは、行の途中で文字を切ることになるので、避ける
   const wide = (size: number) => phrases.some((phrase) => textWidth(phrase, size) > width);
   // 縦長にするフォントは、折り返しの幅が広がるぶん、文字を大きくできる
   // 見積もりの誤差(フォントごとの文字幅の違い)で、はみ出して行が増えないよう、少し余裕を見る
-  const width = titleWidth(scaleX);
+  const width = titleWidth(scaleX, baseWidth);
   const MIN = 80;
   const MAX = scaleX < 1 ? 210 : 168;
   for (let size = MAX; size >= 100; size -= 4) {
@@ -456,7 +456,7 @@ function fitTitleSize(title: string, scaleX = 1, maxHeight = Infinity): number {
   return MIN;
 }
 
-const TITLE_LINE_HEIGHT = 1.25;
+export const TITLE_LINE_HEIGHT = 1.25;
 /** 表紙の縦の配置(px。画像は 1080×1350)。文字の塊は上から、キャラクターは下から置く */
 const COVER_TEXT_TOP = 168;
 const COVER_TEXT_WIDTH = 940;
@@ -670,7 +670,7 @@ function CtaPage({ script, page, total, images, socials, texts }: { script: Inst
 const KIND_LABEL = { point: "要点まとめ", compare: "NG → OK", qa: "Q & A" } as const;
 
 /** 台本に出てくる文字すべて(フォントに入れる文字の洗い出し用)。固定の文言も含める。 */
-function allText(script: InstagramScript, socials: SocialHandles, texts: CtaTexts): string {
+export function allText(script: InstagramScript, socials: SocialHandles, texts: CtaTexts): string {
   const parts: string[] = [
     script.hook.title,
     script.hook.sub,
