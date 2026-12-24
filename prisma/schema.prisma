@@ -455,19 +455,24 @@ model InstagramPost {
 
   article   Article @relation(fields: [articleId], references: [id], onDelete: Cascade)
   articleId String
-  /// この投稿のスライド(台本・画像)から作った、リール(縦型の動画)。作っていなければ無い
-  reel      InstagramReel?
+  /// この投稿のスライド(台本・画像)から作った、縦型の動画(ストーリー・リール。種別ごとに1本まで)。作っていなければ無い
+  reels     InstagramReel[]
 
   @@unique([articleId, variant])
   @@index([status, scheduledAt])
 }
 
-/// リール(縦型の動画)の投稿。元になるカルーセル投稿(InstagramPost)の台本・スライド画像から動画を作る(1つの投稿に1本まで)。
+/// 縦型の動画の投稿。元になるカルーセル投稿(InstagramPost)の台本・スライド画像から動画を作る(1つの投稿に、種別(kind)ごとに1本まで)。
+///   kind="story": 投稿の表紙に文字・ステッカーが動く、約6秒の告知動画。Instagramのストーリーとして投稿する(24時間で消える)
+///   kind="reel" : 投稿の内容を1枚のページにまとめ、項目が順に出てくる動画。Instagramのリールとして投稿する(キャプション・表紙・フィード表示あり)
+/// (kind を足す前に作った行は、リールとして投稿したので、既定値は "reel")
 /// 承認・予定・投稿の状態は、カルーセル投稿と同じ流れ(status)。動画の作成の状態は videoStatus が持つ。
 model InstagramReel {
   id             String        @id @default(cuid())
   post           InstagramPost @relation(fields: [postId], references: [id], onDelete: Cascade)
-  postId         String        @unique
+  postId         String
+  /// "story" | "reel"(上の説明)
+  kind           String        @default("reel")
   /// リールのキャプション(ハッシュタグ込み。最初は元の投稿のものをコピーする)
   caption        String
   /// "draft" | "approved" | "publishing" | "posted" | "error" | "skipped"(InstagramPost.status と同じ)
@@ -500,6 +505,7 @@ model InstagramReel {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
+  @@unique([postId, kind])
   @@index([status, scheduledAt])
 }
 
@@ -544,8 +550,12 @@ model InstagramSetting {
   /// キャプションの末尾に付ける、記事への案内文({title} が記事のタイトルになる)
   captionGuide     String?
 
-  // ─── リールの自動作成(フィード投稿の少しあとに、告知リールを自動で作って投稿する) ───
-  /// 自動作成するか
+  // ─── ストーリー・リールの自動作成(フィード投稿の少しあとに、自動で作って投稿する) ───
+  /// ストーリー(告知の動画)を自動作成するか
+  storyAuto       Boolean   @default(false)
+  /// フィード投稿から、ストーリーを投稿するまでの時間(時間)。投稿できる時間帯(8〜22時)を外れるときは、翌朝にずらす
+  storyDelayHours Int       @default(1)
+  /// リール(投稿の内容をまとめた動画)を自動作成するか
   reelAuto        Boolean   @default(false)
   /// フィード投稿から、リールを投稿するまでの時間(時間)。投稿できる時間帯(8〜22時)を外れるときは、翌朝にずらす
   reelDelayHours  Int       @default(3)

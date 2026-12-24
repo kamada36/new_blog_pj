@@ -139,8 +139,9 @@ export async function collectInstagram(now: Date = new Date()): Promise<SourceSu
         where: { status: "posted", mediaId: { not: null }, postedAt: { gte: since } },
         select: { id: true, articleId: true, mediaId: true, postedAt: true },
       }),
+      // リールだけ追う(ストーリーは、24時間で消え、指標も、その間しか取れないため、対象外)
       prisma.instagramReel.findMany({
-        where: { status: "posted", mediaId: { not: null }, postedAt: { gte: since } },
+        where: { kind: "reel", status: "posted", mediaId: { not: null }, postedAt: { gte: since } },
         select: { id: true, mediaId: true, postedAt: true, post: { select: { articleId: true } } },
       }),
     ]);

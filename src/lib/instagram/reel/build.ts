@@ -4,9 +4,9 @@ import { getPublicUrl, putObjectToR2 } from "@/lib/r2";
 import { autoApproveReel } from "./autoApprove";
 import { chooseBgm } from "./bgm";
 import { deleteKeys, loadReelTarget, videoKeyOf } from "./target";
-import { buildTeaserVideo } from "./video";
+import { buildSummaryVideo, buildTeaserVideo } from "./video";
 
-// 動画の組み立て(ffmpeg)。Netlifyのバックグラウンド関数(最大15分)から呼ぶ。部品の画像(表紙・ポップアップなど)は、store.ts が先に作ってR2に置いておく。
+// 動画の組み立て(ffmpeg)。Netlifyのバックグラウンド関数(最大15分)から呼ぶ。部品の画像(ストーリーは表紙・ポップアップなど、リールは見出し・各項目など)は、store.ts が先に作ってR2に置いておく。
 
 const FETCH_TIMEOUT_MS = 30_000;
 
@@ -31,9 +31,11 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
     }
 
     const bodies = await Promise.all(target.reel.sceneKeys.map(downloadScene));
-    const parts = Object.fromEntries(target.look.pattern.parts.map((p, i) => [p.name, bodies[i]]));
+    const parts = Object.fromEntries(target.plan.parts.map((p, i) => [p.name, bodies[i]]));
     const bgm = await chooseBgm(reelId);
-    const { video, durationSec, bgmUsed } = await buildTeaserVideo(target.look.pattern, parts, bgm?.data);
+    const { video, durationSec, bgmUsed } = target.plan.layout
+      ? await buildSummaryVideo(target.plan.layout, parts, bgm?.data)
+      : await buildTeaserVideo(target.plan.look!.pattern, parts, bgm?.data);
     const key = videoKeyOf(reelId, target.hash, Date.now().toString(36));
     await putObjectToR2(key, video, "video/mp4", "public, max-age=31536000, immutable");
 
@@ -51,7 +53,7 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
       },
     });
     if (done.count > 0 && target.reel.videoKey && target.reel.videoKey !== key) await deleteKeys([target.reel.videoKey]);
-    // 自動作成のリールは、ここで自動承認する(投稿の予定は、フィード投稿の約3時間後)。失敗しても、動画の完成は取り消さない(承認待ちのまま残り、画面から承認できる)
+    // 自動作成のストーリー・リールは、ここで自動承認する(投稿の予定は、設定した、フィード投稿の何時間か後)。失敗しても、動画の完成は取り消さない(承認待ちのまま残り、画面から承認できる)
     if (done.count > 0) {
       const scheduledAt = await autoApproveReel(reelId).catch((error) => {
         console.error(`[instagram-reel] ${reelId}: 自動承認に失敗しました:`, error);
@@ -59,7 +61,7 @@ export async function executeVideoBuild(reelId: string): Promise<void> {
       });
       if (scheduledAt) console.log(`[instagram-reel] ${reelId}: 自動で承認しました(投稿予定 ${scheduledAt.toISOString()})`);
     }
-    console.log(`[instagram-reel] ${reelId}: 動画を作りました(${Math.round((Date.now() - startedAt) / 100) / 10}秒, ${durationSec}秒の動画, BGM: ${bgmUsed && bgm ? bgm.name : "なし"}, ${Math.round(video.length / 1024)}KB)`);
+    console.log(`[instagram-reel] ${reelId}: ${target.reel.kind}の動画を作りました(${Math.round((Date.now() - startedAt) / 100) / 10}秒, ${durationSec}秒の動画, BGM: ${bgmUsed && bgm ? bgm.name : "なし"}, ${Math.round(video.length / 1024)}KB)`);
   } catch (error) {
     console.error(`[instagram-reel] ${reelId}: 動画の作成に失敗しました:`, error);
     const message = error instanceof Error ? error.message : "動画の作成に失敗しました。";

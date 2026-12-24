@@ -1,11 +1,11 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
-import { createReelContainer, fetchPermalink, InstagramApiError, publishContainer, waitForContainer } from "../api";
+import { createReelContainer, createStoryContainer, fetchPermalink, InstagramApiError, publishContainer, waitForContainer } from "../api";
 import type { PublishOutcome } from "../publish";
 import { requireConnection } from "../settings";
 import { loadReelTarget } from "./target";
 
-// 承認済みのリールを、Instagramへ投稿する。カルーセル(../publish.ts)と同じ流れで、動画の処理を待つ時間が長い。
+// 承認済みのリール(kind="reel")・ストーリー(kind="story")を、Instagramへ投稿する(ストーリーは、キャプション・表紙・フィード表示なしの動画)。カルーセル(../publish.ts)と同じ流れで、動画の処理を待つ時間が長い。
 // 動画の処理はInstagram側で数十秒〜数分かかるため、Netlifyのバックグラウンド関数(最大15分)から呼ぶ。
 // 時間内に終わらなければ、コンテナのIDを残して「投稿待ち」へ戻し、次の定期実行が続きから再開する(同じコンテナは2度投稿できないので、二重投稿にはならない)。
 
@@ -44,7 +44,7 @@ export async function publishReel(reelId: string, budgetMs: number): Promise<Pub
 
   const reel = await prisma.instagramReel.findUnique({
     where: { id: reelId },
-    select: { caption: true, creationId: true, attempts: true, videoStatus: true, videoHash: true, videoUrl: true, coverUrl: true },
+    select: { kind: true, caption: true, creationId: true, attempts: true, videoStatus: true, videoHash: true, videoUrl: true, coverUrl: true },
   });
   if (!reel) return { kind: "none" };
 
@@ -57,11 +57,15 @@ export async function publishReel(reelId: string, budgetMs: number): Promise<Pub
       throw new Error("動画が最新ではありません。「動画を作り直す」を実行してから、もう一度承認してください。");
     }
 
-    // 1. リールのコンテナを作る(すでにあれば、続きから)
+    // 1. コンテナを作る(すでにあれば、続きから)
     let creationId = reel.creationId;
     if (!creationId) {
-      const setting = await prisma.instagramSetting.findUnique({ where: { id: "default" }, select: { reelShareToFeed: true } });
-      creationId = await createReelContainer(userId, token, { videoUrl: reel.videoUrl, caption: reel.caption, coverUrl: reel.coverUrl ?? undefined, shareToFeed: setting?.reelShareToFeed ?? true });
+      if (reel.kind === "story") {
+        creationId = await createStoryContainer(userId, token, { videoUrl: reel.videoUrl });
+      } else {
+        const setting = await prisma.instagramSetting.findUnique({ where: { id: "default" }, select: { reelShareToFeed: true } });
+        creationId = await createReelContainer(userId, token, { videoUrl: reel.videoUrl, caption: reel.caption, coverUrl: reel.coverUrl ?? undefined, shareToFeed: setting?.reelShareToFeed ?? true });
+      }
       await prisma.instagramReel.update({ where: { id: reelId }, data: { creationId } });
     }
 

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { IG_STATUS_LABELS, igVariantLabel, isIgStatus } from "@/lib/instagram/format";
 import { resolveRenderOptions } from "@/lib/instagram/options";
 import { REEL_DELAY_HOURS_MAX, REEL_DELAY_HOURS_MIN } from "@/lib/instagram/reel/autoSchedule";
+import { REEL_KINDS, REEL_KIND_LABELS, isReelKind, reelKindOf, type ReelKind } from "@/lib/instagram/reel/kinds";
 import { lookFor } from "@/lib/instagram/reel/patterns";
 import { expectedReelHash } from "@/lib/instagram/reel/target";
 import { expireStaleBuilds } from "@/lib/instagram/reel/store";
@@ -41,7 +42,11 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
   const param = (key: string) => (typeof params[key] === "string" ? (params[key] as string) : "");
   const filter: FilterKey = isFilterKey(param("filter")) ? (param("filter") as FilterKey) : "draft";
   const page = Math.max(1, Number.parseInt(param("page"), 10) || 1);
-  const where = FILTERS[filter].where as Prisma.InstagramReelWhereInput;
+  const kindFilter: ReelKind | "all" = isReelKind(param("kind")) ? (param("kind") as ReelKind) : "all";
+  const where: Prisma.InstagramReelWhereInput = { ...(FILTERS[filter].where as Prisma.InstagramReelWhereInput), ...(kindFilter === "all" ? {} : { kind: kindFilter }) };
+
+  // 作れる投稿: フィードに投稿済みで、ストーリー・リールのどちらかが、まだ無いもの
+  const candidateWhere: Prisma.InstagramPostWhereInput = { status: "posted", OR: REEL_KINDS.map((kind) => ({ reels: { none: { kind } } })) };
 
   // 「作成中」のまま止まっている動画を、失敗として記録してから、一覧を読む
   await expireStaleBuilds(VIDEO_BUILD_STALE_MS);
@@ -56,6 +61,7 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       take: PER_PAGE,
       select: {
         id: true,
+        kind: true,
         caption: true,
         status: true,
         videoStatus: true,
@@ -75,19 +81,21 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       },
     }),
     prisma.instagramPost.findMany({
-      where: { reel: null, status: "posted" },
+      where: candidateWhere,
       orderBy: { createdAt: "desc" },
       take: CANDIDATES,
-      select: { id: true, variant: true, status: true, article: { select: { title: true } } },
+      select: { id: true, variant: true, status: true, article: { select: { title: true } }, reels: { select: { kind: true } } },
     }),
-    prisma.instagramPost.count({ where: { reel: null, status: "posted" } }),
+    prisma.instagramPost.count({ where: candidateWhere }),
   ]);
 
   const reels: ReelRow[] = rows.map((row) => {
     const script = parseScript(row.post.script);
     const options = resolveRenderOptions(settings.content, row.post.article.author);
+    const kind = reelKindOf(row.kind);
     return {
       id: row.id,
+      kind,
       title: row.post.article.title,
       variantLabel: igVariantLabel(row.post.variant),
       status: row.status,
@@ -96,11 +104,11 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       videoUrl: row.videoUrl,
       coverUrl: row.coverUrl,
       durationSec: row.durationSec,
-      lookLabel: lookFor(row.id).pattern.label,
+      lookLabel: kind === "story" ? lookFor(row.id).pattern.label : script ? `項目${script.slides.length}個のまとめ` : "まとめ",
       auto: row.auto,
       bgmName: row.bgmName,
       /** 台本・設定が変わったのに、動画が作り直されていない */
-      stale: !script || row.videoHash !== expectedReelHash(row.id, script, options),
+      stale: !script || row.videoHash !== expectedReelHash(row.id, kind, script, options),
       caption: row.caption,
       scheduledLabel: row.scheduledAt ? formatJst(row.scheduledAt) : null,
       scheduledInput: row.scheduledAt ? toJstInputValue(row.scheduledAt) : "",
@@ -118,9 +126,11 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
   );
 
   const totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
-  const href = (next: { filter?: FilterKey; page?: number }) => {
+  const href = (next: { filter?: FilterKey; kind?: ReelKind | "all"; page?: number }) => {
     const search = new URLSearchParams();
     search.set("filter", next.filter ?? filter);
+    const nextKind = next.kind ?? kindFilter;
+    if (nextKind !== "all") search.set("kind", nextKind);
     if (next.page && next.page > 1) search.set("page", String(next.page));
     return `/admin/instagram/reels?${search.toString()}`;
   };
@@ -130,9 +140,11 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
       <Link href="/admin/instagram" className="text-xs text-accent-dark hover:underline">
         ← Instagram投稿(カルーセル)へ
       </Link>
-      <h1 className="mt-2 font-display text-xl font-black">Instagramリール</h1>
+      <h1 className="mt-2 font-display text-xl font-black">Instagramストーリー・リール</h1>
       <p className="mt-2 text-sm text-foreground-muted">
-        カルーセル投稿の台本から、縦型の動画(リール)を作って投稿します。承認すると、設定の曜日・時間帯のうち、リールだけの枠(1日1本まで。カルーセルの枠とは別)に、自動で投稿されます。自動作成をオンにすると、フィードの投稿のあと、自動で作って投稿します。
+        カルーセル投稿の台本から、縦型の動画を2種類作って投稿します。<span className="font-semibold">ストーリー</span>は、投稿の表紙に文字やステッカーが動く約6秒の告知動画(24時間で消えます)。
+        <span className="font-semibold">リール</span>は、投稿の内容を1枚のページにまとめ、要点が1つずつ出てくる動画です。
+        承認すると、設定の曜日・時間帯のうち、動画だけの枠(種別ごとに1日1本まで。カルーセルの枠とは別)に、自動で投稿されます。自動作成をオンにすると、フィードの投稿のあと、自動で作って投稿します。
         Instagramの連携・投稿する曜日と時間帯は、「Instagram投稿」のページで設定します。
       </p>
       {!settings.connected && (
@@ -151,13 +163,25 @@ export default async function AdminInstagramReelsPage({ searchParams }: PageProp
             title: c.article.title,
             variantLabel: igVariantLabel(c.variant),
             statusLabel: isIgStatus(c.status) ? IG_STATUS_LABELS[c.status] : c.status,
+            has: { story: c.reels.some((r) => r.kind === "story"), reel: c.reels.some((r) => r.kind === "reel") },
           }))}
           total={candidateTotal}
         />
       </div>
 
-      <h2 className="mt-8 text-sm font-bold">リールの一覧</h2>
+      <h2 className="mt-8 text-sm font-bold">ストーリー・リールの一覧</h2>
       <nav className="mt-3 flex flex-wrap gap-1.5 text-xs">
+        {(["all", ...REEL_KINDS] as const).map((key) => (
+          <Link
+            key={key}
+            href={href({ kind: key })}
+            className={`rounded-full border px-3 py-1 font-semibold ${key === kindFilter ? "border-pink-400 bg-pink-50 text-pink-700" : "border-border hover:border-pink-400 hover:text-pink-700"}`}
+          >
+            {key === "all" ? "すべての種別" : REEL_KIND_LABELS[key]}
+          </Link>
+        ))}
+      </nav>
+      <nav className="mt-2 flex flex-wrap gap-1.5 text-xs">
         {(Object.keys(FILTERS) as FilterKey[]).map((key) => (
           <Link
             key={key}
