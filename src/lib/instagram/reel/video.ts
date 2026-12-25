@@ -23,6 +23,8 @@ import { REEL_SECONDS } from "./timeline";
 const FPS = 30;
 /** 組み立ての時間の上限(バックグラウンド関数は最大15分)。手元では、CPU1コアでも数秒〜10秒ほどで終わるので、これを超えるのは異常 */
 const BUILD_TIMEOUT_MS = 4 * 60 * 1000;
+/** BGMを載せる段(映像は写すだけなので、短い)の時間切れ */
+const BGM_TIMEOUT_MS = 90 * 1000;
 /**
  * ffmpegが使うスレッド数。指定しないと、ffmpeg(x264)は、サーバーの全コアに合わせて大量のスレッドを作る。
  * Netlifyの関数は、見かけ上のコア数は多いのに、使えるCPUは少ないため、スレッドが奪い合いになって極端に遅くなり、メモリも使い切りやすい。
@@ -219,21 +221,22 @@ interface VideoSpec {
   durationSec: number;
 }
 
-/** 動画を作る ffmpeg の引数。bgm があれば、音声はBGM(曲の startSec 秒目から)、無ければ無音 */
-function reelArgs(spec: VideoSpec, output: string, bgm?: { startSec: number }): string[] {
+/**
+ * 映像を作る ffmpeg の引数。音声は、無音のAAC(Instagramが音声のない動画を弾くことがないよう、念のため付ける)。
+ * BGMは、ここでは入れない。映像のフィルタ(部品の画像を何枚も重ねる)とBGMの処理を同じ ffmpeg に同居させると、メモリの上限(Netlifyの関数は1GB)に届いて落ちることがあるため、
+ * 映像を作り終えてから、別の ffmpeg で音を載せる(muxArgs)。
+ */
+function reelArgs(spec: VideoSpec, output: string): string[] {
   const seconds = String(spec.durationSec);
   const loop = (file: string) => ["-loop", "1", "-framerate", String(FPS), "-t", seconds, "-i", file];
-  const audioInput = bgm
-    ? ["-ss", String(bgm.startSec), "-t", seconds, "-i", BGM_FILE]
-    : // 音声は、無音のAAC。Instagramが音声のない動画を弾くことがないよう、念のため付ける
-      ["-f", "lavfi", "-t", seconds, "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"];
+  const audioInput = ["-f", "lavfi", "-t", seconds, "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"];
   return [
     // -stats: 進み具合(frame=…)を標準エラーに出す。時間切れ・失敗のときの原因調べに使う
     "-y", "-hide_banner", "-loglevel", "error", "-stats",
     "-filter_threads", String(THREADS), "-filter_complex_threads", "1",
     ...spec.files.flatMap(loop),
     ...audioInput,
-    "-filter_complex", bgm ? `${spec.filter};${bgmFilter(spec.files.length, spec.durationSec)}` : spec.filter, "-map", "[vout]", "-map", bgm ? "[aout]" : `${spec.files.length}:a`,
+    "-filter_complex", spec.filter, "-map", "[vout]", "-map", `${spec.files.length}:a`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", String(THREADS), "-profile:v", "high", "-pix_fmt", "yuv420p", "-r", String(FPS),
     "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-shortest", "-t", seconds, "-movflags", "+faststart",
     output,
@@ -251,14 +254,28 @@ function summarySpec(layout: SummaryLayout): VideoSpec {
   return { files: layout.videoPartNames.map((name) => `${name}.${ext.get(name)}`), filter: summaryFilter(layout), durationSec: layout.durationSec };
 }
 
-/** ストーリーの動画を作る ffmpeg の引数(部品の画像は、同じフォルダの「名前.拡張子」)。bgm があれば、音声はBGM(曲の startSec 秒目から)、無ければ無音 */
-export function teaserArgs(pattern: ReelPattern, output: string, bgm?: { startSec: number }): string[] {
-  return reelArgs(teaserSpec(pattern), output, bgm);
+/** 映像を作ったあと、その音声(無音)を、BGM(曲の startSec 秒目から、動画の長さぶん)に差し替える ffmpeg の引数。映像は作り直さずに、そのまま写す(メモリも時間も、ほとんど使わない) */
+export function muxArgs(input: string, output: string, startSec: number, durationSec: number): string[] {
+  const seconds = String(durationSec);
+  return [
+    "-y", "-hide_banner", "-loglevel", "error",
+    "-i", input,
+    "-ss", String(startSec), "-t", seconds, "-i", BGM_FILE,
+    "-filter_complex", bgmFilter(1, durationSec),
+    "-map", "0:v", "-map", "[aout]",
+    "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-ar", "44100", "-shortest", "-t", seconds, "-movflags", "+faststart",
+    output,
+  ];
 }
 
-/** リールの動画を作る ffmpeg の引数 */
-export function summaryArgs(layout: SummaryLayout, output: string, bgm?: { startSec: number }): string[] {
-  return reelArgs(summarySpec(layout), output, bgm);
+/** ストーリーの動画(映像だけ。無音のAAC付き)を作る ffmpeg の引数(部品の画像は、同じフォルダの「名前.拡張子」) */
+export function teaserArgs(pattern: ReelPattern, output: string): string[] {
+  return reelArgs(teaserSpec(pattern), output);
+}
+
+/** リールの動画(映像だけ。無音のAAC付き)を作る ffmpeg の引数 */
+export function summaryArgs(layout: SummaryLayout, output: string): string[] {
+  return reelArgs(summarySpec(layout), output);
 }
 
 /** 音源の長さ(秒)。ffprobe が無いので、ffmpeg -i の表示(Duration: 00:02:31.45)から読む。読めなければ null */
@@ -282,7 +299,7 @@ function probeDuration(binary: string, cwd: string): Promise<number | null> {
 
 /**
  * 部品の画像をフォルダへ書き出して、ffmpegで動画にする。parts は、部品の名前 → 画像。
- * bgm(音源の中身)があれば、曲のランダムな位置から、動画の長さぶんをBGMにする。BGMで失敗したら、無音で作り直す(bgmUsed が false になる)。
+ * 先に映像(無音)を作り、bgm(音源の中身)があれば、曲のランダムな位置から動画の長さぶんをBGMにして載せる。BGMの段で失敗したら、無音の動画をそのまま使う(bgmUsed が false になる。映像は作り直さない)。
  */
 async function buildVideo(kind: string, spec: VideoSpec, need: string[], parts: Record<string, Buffer>, bgm?: Buffer | null): Promise<{ video: Buffer; durationSec: number; bgmUsed: boolean }> {
   const binary = await usableFfmpeg();
@@ -317,21 +334,23 @@ async function buildVideo(kind: string, spec: VideoSpec, need: string[], parts: 
       put("item7", join(dir, "item7.png")),
       put("outro", join(dir, "outro.png")),
     ]);
+    await run(binary, reelArgs(spec, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: `${kind}の組み立て` });
+    console.log(`[instagram-reel] 映像の組み立て: ${Date.now() - startedAt}ms`);
+    let output = "reel.mp4";
     let bgmUsed = false;
     if (bgm) {
       try {
         await writeFile(join(dir, "bgm.audio"), bgm);
         const startSec = pickStartSec((await probeDuration(binary, dir)) ?? 0, undefined, spec.durationSec);
-        await run(binary, reelArgs(spec, "reel.mp4", { startSec }), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: `${kind}の組み立て(BGMあり)` });
+        await run(binary, muxArgs("reel.mp4", "final.mp4", startSec, spec.durationSec), { cwd: dir, timeoutMs: BGM_TIMEOUT_MS, label: `${kind}にBGMを載せる` });
+        output = "final.mp4";
         bgmUsed = true;
-        console.log(`[instagram-reel] BGM: 曲の ${startSec}秒目から`);
+        console.log(`[instagram-reel] BGM: 曲の ${startSec}秒目から(${Date.now() - startedAt}ms)`);
       } catch (error) {
-        console.error("[instagram-reel] BGMを入れられなかったため、無音で作り直します:", error);
+        console.error("[instagram-reel] BGMを載せられなかったため、無音の動画のままにします:", error);
       }
     }
-    if (!bgmUsed) await run(binary, reelArgs(spec, "reel.mp4"), { cwd: dir, timeoutMs: BUILD_TIMEOUT_MS, label: `${kind}の組み立て` });
-    console.log(`[instagram-reel] 組み立て: ${Date.now() - startedAt}ms`);
-    return { video: await readFile(join(dir, "reel.mp4")), durationSec: spec.durationSec, bgmUsed };
+    return { video: await readFile(join(dir, output)), durationSec: spec.durationSec, bgmUsed };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

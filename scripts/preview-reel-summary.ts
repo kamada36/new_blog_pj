@@ -1,10 +1,11 @@
 /**
  * リール(フィード投稿の内容を、1枚のページにまとめた動画)の、デザイン確認用。台本のJSONから、部品の画像を描いて書き出す(DBは使わない)。
- *   npx tsx --conditions=react-server scripts/preview-reel-summary.ts <台本のJSONファイル> <出力フォルダ> [台本の番号=0] [スライドの数] [mix] [video]
+ *   npx tsx --conditions=react-server scripts/preview-reel-summary.ts <台本のJSONファイル> <出力フォルダ> [台本の番号=0] [スライドの数] [mix] [video] [bgm]
  *   台本のJSONファイル: [{ "script": {…台本…} }, …] の形(台本そのものを1つ書いたファイルでも可)
  *   スライドの数: 台本のスライドを、この数に切り詰める(足りなければ繰り返して増やす)
  *   mix: 2枚目をNG→OK、3枚目をQ&Aに作り替えて、3つの型の見た目を確認する
  *   video: 動画(MP4)まで組み立てる(ffmpeg が必要。FFMPEG_PATH で場所を指定できる)
+ *   bgm: video のとき、BGMも載せる(R2とDBの設定を読むので、-r dotenv/config を付けて実行する)
  * デザイン(src/lib/instagram/reel/summaryAssets.tsx・summary.ts)を変えたら、timeline.ts の SUMMARY_DESIGN_VERSION を増やすこと。
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -56,7 +57,10 @@ async function main() {
   }
   if (flags.includes("video")) {
     const { buildSummaryVideo } = await import("../src/lib/instagram/reel/video");
-    const built = await buildSummaryVideo(layout, parts);
+    const { chooseBgm } = await import("../src/lib/instagram/reel/bgm");
+    const bgm = flags.includes("bgm") ? await chooseBgm("preview") : null;
+    const built = await buildSummaryVideo(layout, parts, bgm?.data);
+    console.log("BGM:", bgm ? bgm.name : "なし", "使用:", built.bgmUsed);
     await writeFile(join(outDir, "reel.mp4"), built.video);
     console.log(`動画: ${Math.round(built.video.length / 1024)}KB ${built.durationSec}秒`);
   }
