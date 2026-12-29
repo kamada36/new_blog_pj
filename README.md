@@ -60,6 +60,8 @@ WP_IMPORT_DRY_RUN=true npm run import:wordpress
 
 管理画面のAIリライト（`/admin/rewrite`）で「SEOデータを使ってリライトする」を選ぶと、Googleサジェスト・競合の見出し・Search Consoleの実績を集めて、不足している見出し・FAQを補うリライトができます。CLI（`npm run seo:rewrite -- --slug <スラッグ> --dry-run`）で、DBを変更せずに試せます。設定・環境変数・手順は [docs/seo-rewrite.md](docs/seo-rewrite.md) を参照してください。
 
+管理画面の「SEO診断」（`/admin/seo-audit`）では、どの記事から手を入れるかを決める診断ができます。Googleへの登録状況（Search ConsoleのURL検査API）、同じ検索で競合している記事、順位が低い検索クエリ、リライト前後の表示回数の変化を確認できます。詳しくは [docs/seo-audit.md](docs/seo-audit.md) を参照してください。
+
 ## ディレクトリ構成（抜粋）
 
 - `src/app/(site)` … 公開側ページ（トップ・記事・カテゴリー・固定ページなど）
