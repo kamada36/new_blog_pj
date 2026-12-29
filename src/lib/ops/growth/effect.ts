@@ -111,7 +111,7 @@ export function judgeEffect(input: { before: PeriodStats; after: PeriodStats; co
   return { verdict: "flat", controlRatio, adjustedRatio, note: `大きな変化はありません。${text}` };
 }
 
-async function controlImpressions(excludeArticleIds: string[], start: string, end: string): Promise<number> {
+export async function controlImpressions(excludeArticleIds: string[], start: string, end: string): Promise<number> {
   const exclusion = excludeArticleIds.length > 0 ? Prisma.sql`AND "articleId" NOT IN (${Prisma.join(excludeArticleIds)})` : Prisma.empty;
   const rows = await prisma.$queryRaw<{ impressions: bigint | null }[]>`
     SELECT SUM("gscImpressions") AS impressions FROM "OpsMetricDaily"
@@ -133,7 +133,7 @@ export async function touchedArticleIds(): Promise<string[]> {
 }
 
 /** 同じ期間に、タイトル・メタの最適化(自動・承認)で変更していないか。 */
-async function findConfounder(articleId: string, start: string, end: string): Promise<string | null> {
+export async function findConfounder(articleId: string, start: string, end: string): Promise<string | null> {
   const from = new Date(`${start}T00:00:00+09:00`);
   const to = new Date(`${addDays(end, 1)}T00:00:00+09:00`);
   const hit = await prisma.opsProposal.findFirst({ where: { articleId, appliedAt: { gte: from, lt: to } }, select: { id: true } });

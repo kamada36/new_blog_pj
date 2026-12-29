@@ -16,6 +16,7 @@ const NAV_ITEMS = [
   { href: "/admin/instagram/reels", label: "Instagramストーリー・リール" },
   { href: "/admin/generate", label: "AI記事生成" },
   { href: "/admin/rewrite", label: "AIリライト" },
+  { href: "/admin/seo-audit", label: "SEO診断" },
   { href: "/admin/media", label: "メディア" },
   { href: "/admin/categories", label: "カテゴリー" },
   { href: "/admin/tags", label: "タグ" },
